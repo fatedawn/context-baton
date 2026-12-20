@@ -1,7 +1,7 @@
 {
   "name": "context-baton",
   "version": "0.1.0",
-  "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, and secret redaction for CLI agent orchestration and handoffs.",
+  "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, secret redaction, and Orca / T3 Code adapters for CLI agent orchestration and handoffs.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -10,14 +10,17 @@
   "exports": {
     ".": "./src/rollover-core.mjs",
     "./fsm": "./src/session-fsm.mjs",
-    "./guard": "./src/handoff-guard.mjs"
+    "./guard": "./src/handoff-guard.mjs",
+    "./adapters/t3-code": "./src/adapters/t3-code.mjs"
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs"
+    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/adapters/t3-code.mjs"
   },
   "keywords": [
     "agent-orchestration",
+    "orca",
+    "t3-code",
     "state-machine",
     "handoff",
     "rollover",
