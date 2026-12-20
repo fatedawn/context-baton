@@ -4,25 +4,47 @@
 
 **在 AI 编程会话出现上下文退化前，干净利落地完成接力切窗。**
 
-面向 **Orca 与 T3 Code**（及其他多 Agent CLI）的独立、零依赖会话状态门禁、确定性 Git 快照、脱敏 6 段交接与 PID 身份核验工具集。
+面向 **Orca 与 T3 Code**（及其他多 Agent CLI）的独立、零依赖会话状态门禁、确定性 Git 快照、脱敏 6 段交接、命令行工具与 PID 身份核验工具集。
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-33%20passed-success.svg)](#实证与快速开始)
+[![Tests](https://img.shields.io/badge/tests-39%20passed-success.svg)](#实证与快速开始)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md)
 
 </div>
 
+## 一行命令体验
+
+```bash
+npx --yes github:fatedawn/context-baton demo
+```
+
+![context-baton animated terminal demo](./docs/demo.svg)
+
+> **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
+
 ## 核心结论（结论优先）
 
 - **主控高价配额省约 96.8%（估算模型）**：强推理模型只跑 9 轮规划与验收，输入从 `6.44M` 降到 `0.21M`。
 - **子代理自身再省约 47.6%（估算模型）**：51 轮执行加 90K 自动切窗后，从 `4.86M` 降到 `2.55M`（单模型总基线 `6.44M -> 2.88M`，**-55.2%**）。
-- **33/33 单测全过、零依赖、零 API、零 Token 消耗**：纯本地确定性 Node.js 脚本，仅需普通用户权限。
+- **39/39 单测全过、零依赖、零 API、零 Token 消耗**：纯本地确定性 Node.js 脚本，仅需普通用户权限。
 - **Windows 实机回收实证**：回收 17 个闲置 `agy.exe` 释放 **+3.33 GB** 内存（`18 -> 1`）；清理 53 个闲置进程后提交内存 **85.4% -> 73.0%（-5.76 GiB）**。
 
 ![Token Savings by Layer](./docs/token-savings.svg)
+
+## 支持的 CLI 与编排器
+
+| 工具 / 宿主 | 状态 | 适配 / 接入方式 | 说明 |
+|---|---|---|---|
+| **Orca** | 已支持 | Core FSM + Guard + Git 快照 | 主要生态宿主项目（[提案 #74696](https://github.com/stablyai/orca/issues/74696)） |
+| **T3 Code** | 已支持 | `context-baton/adapters/t3-code` | 线程归一化、切窗门禁与原子化交接落盘 |
+| **Codex CLI** | 兼容 | `check` / `snapshot` / `redact` CLI | 识别加载状态、`esc to interrupt` 与空闲提示符 |
+| **Claude Code** | 兼容 | `check` / `snapshot` / `redact` CLI | 识别活跃状态与 `❯` / 框线提示符 |
+| **Antigravity** | 兼容 | Core Guard + `verifyPidIdentity` | Windows 实测闲置 `agy.exe` PID 身份安全回收 |
+| **Generic CLI** | 兼容 | `session-fsm` + `bin/context-baton.mjs` | 未识别输出一律 fail-closed 判为 `UNKNOWN` |
 
 ## 定位与设计
 
@@ -32,7 +54,17 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-完全独立的原创工具集，**无任何第三方依赖或外部代码复用**，按自己的工程实践实现终端状态门禁、零 Token Git 快照、落盘脱敏、6 段交接校验与 PID 身份核验。**同时面向 [Orca](https://github.com/stablyai/orca)**（生态宿主项目，相关提案 [#74696](https://github.com/stablyai/orca/issues/74696)）**与 T3 Code**（通过 `src/adapters/t3-code.mjs` 适配器接入），也可兼容任意多 Agent CLI。
+完全独立的原创工具集，**无任何第三方依赖或外部代码复用**，按自己的工程实践实现终端状态门禁、零 Token Git 快照、落盘脱敏、6 段交接校验与 PID 身份核验。**同时面向 [Orca](https://github.com/stablyai/orca) 与 T3 Code**（通过 `src/adapters/t3-code.mjs` 适配器接入），也可兼容任意多 Agent CLI。
+
+## CLI 命令（`context-baton`）
+
+```bash
+context-baton demo                 # 纯本地合成演示（无副作用、0 外网）
+context-baton snapshot . --json    # 0 Token Git 快照
+context-baton check --json         # 从 stdin 或文件判定终端会话状态
+context-baton redact               # 从 stdin 或文件脱敏敏感凭据
+context-baton bench                # 复现 Token 节省估算模型
+```
 
 ## T3 Code 接入示例
 
@@ -53,7 +85,7 @@ if (check.safeToRollover) {
 
 | 指标 | 结果 | 来源 |
 |---|---|---|
-| 单元与安全测试（含 T3 Code 适配器） | **33 / 33 通过**，0 失败 | `node --test` |
+| 单元、CLI 与安全测试（含 T3 Code 适配器） | **39 / 39 通过**，0 失败 | `node --test` |
 | 闲置 `agy.exe` 回收 | `18 -> 1`，释放 **+3.33 GB** 内存 | Windows 实测 |
 | 全面闲置清理 | 停掉 **53** 个，提交内存 **85.4% -> 73.0%（-5.76 GiB）** | Windows 实测 |
 | 60 轮单窗口 vs. 90K 切窗 | `6.44M -> 2.88M`（**-55.2%**） | `node scripts/bench-model.mjs` |

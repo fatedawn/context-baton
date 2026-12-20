@@ -4,25 +4,47 @@
 
 **Pass the baton cleanly before your AI coding session hits context rot.**
 
-Standalone, zero-dependency session-state gating, deterministic git snapshots, secret-scrubbed 6-section handoffs, and PID-identity-verified cleanup for **Orca & T3 Code** (and other multi-agent coding CLIs).
+Standalone, zero-dependency session-state gating, deterministic git snapshots, secret-scrubbed 6-section handoffs, CLI, and PID-identity-verified cleanup for **Orca & T3 Code** (and other multi-agent coding CLIs).
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-33%20passed-success.svg)](#empirical-verification)
+[![Tests](https://img.shields.io/badge/tests-39%20passed-success.svg)](#empirical-verification)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md)
 
 </div>
 
+## One-line Quickstart
+
+```bash
+npx --yes github:fatedawn/context-baton demo
+```
+
+![context-baton animated terminal demo](./docs/demo.svg)
+
+> **What it never touches:** Never touches `auth.json` or provider credentials · **0** outbound network calls · Never kills live processes by default · **0** runtime dependencies.
+
 ## TL;DR (Conclusion First)
 
 - **Coordinator quota saved (~96.8%, modeled)**: keeping a top reasoning model on 9 planning/review turns cuts input from `6.44M` to `0.21M` tokens vs. one 60-turn window.
 - **Worker tokens saved (~47.6%, modeled)**: 90K auto-rollover cuts 51 execution turns from `4.86M` to `2.55M` tokens (`-55.2%` overall single-model baseline `6.44M -> 2.88M`).
-- **33/33 tests passing, 0 dependencies, 0 API keys, 0 LLM tokens** (`npm run check && node --test`).
+- **39/39 tests passing, 0 dependencies, 0 API keys, 0 LLM tokens** (`npm run check && node --test`).
 - **Verified real Windows recovery**: reaping 17 stale `agy.exe` PIDs freed **+3.33 GB** RAM (`18 -> 1`); cleaning 53 idle processes dropped commit charge **85.4% -> 73.0% (-5.76 GiB)**.
 
 ![Token Savings by Layer](./docs/token-savings.svg)
+
+## Supported CLIs & Orchestrators
+
+| Tool / Host | Status | Adapter / Integration | Note |
+|---|---|---|---|
+| **Orca** | Supported | Core FSM + Guard + Git Snapshot | Primary upstream host ([issue #74696](https://github.com/stablyai/orca/issues/74696)) |
+| **T3 Code** | Supported | `context-baton/adapters/t3-code` | Thread normalization, rollover gating & atomic handoff |
+| **Codex CLI** | Compatible | `check` / `snapshot` / `redact` CLI | Detects spinner, `esc to interrupt`, and idle prompts |
+| **Claude Code** | Compatible | `check` / `snapshot` / `redact` CLI | Detects active indicators and `❯` / boxed prompts |
+| **Antigravity** | Compatible | Core Guard + `verifyPidIdentity` | Verified stale `agy.exe` PID-identity cleanup on Windows |
+| **Generic CLI** | Compatible | `session-fsm` + `bin/context-baton.mjs` | Fail-closed `UNKNOWN` on unrecognized output |
 
 ## Architecture
 
@@ -32,7 +54,17 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-Independent standalone toolkit with **zero third-party runtime dependencies** and no copied upstream code. **Built for [Orca](https://github.com/stablyai/orca)** (upstream host; see enhancement proposal [#74696](https://github.com/stablyai/orca/issues/74696)) **and T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
+Independent standalone toolkit with **zero third-party runtime dependencies** and no copied upstream code. **Built for [Orca](https://github.com/stablyai/orca)** and **T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
+
+### CLI Commands (`context-baton`)
+
+```bash
+context-baton demo                 # Deterministic synthetic showcase (0 side effects)
+context-baton snapshot . --json    # 0-token git snapshot
+context-baton check --json         # Classify terminal text from stdin or file
+context-baton redact               # Scrub secrets from stdin or file
+context-baton bench                # Reproducible modeled token-savings benchmark
+```
 
 ### T3 Code Adapter (`context-baton/adapters/t3-code`)
 
@@ -55,7 +87,7 @@ if (check.safeToRollover) {
 
 | Metric | Result | Source |
 |---|---|---|
-| Unit & security tests (incl. T3 Code adapter) | **33 / 33 passed**, 0 failed | `node --test` |
+| Unit, CLI & security tests (incl. T3 Code adapter) | **39 / 39 passed**, 0 failed | `node --test` |
 | Stale `agy.exe` reap (Windows) | `18 -> 1`, **+3.33 GB** free RAM | Real run |
 | Full idle cleanup (Windows) | **53** stopped, commit **85.4% -> 73.0%** (`-5.76 GiB`) | Real run |
 | 60-turn single vs. 90K rollover | `6.44M -> 2.88M` (**-55.2%**) | `node scripts/bench-model.mjs` |

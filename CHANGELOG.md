@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-19
+
+### Added
+- Zero-dependency runnable CLI (`bin/context-baton.mjs`, registered in `package.json` `bin`) with `demo`, `snapshot`, `check`, `redact`, `bench`, and `--help` subcommands.
+- Animated dark-mode terminal demo SVG (`docs/demo.svg`, pure SVG + CSS `@keyframes`, no JavaScript).
+- CLI integration tests (`test/cli.test.mjs`) covering all subcommands via `execFileSync(process.execPath, ...)`.
+- Prominent **"What it never touches"** trust guarantee block, one-line quickstart (`npx --yes github:fatedawn/context-baton demo`), and **Supported CLIs & Orchestrators** table in both `README.md` and `README.zh-CN.md`.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

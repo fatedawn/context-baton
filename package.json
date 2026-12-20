@@ -1,7 +1,7 @@
 {
   "name": "context-baton",
-  "version": "0.1.0",
-  "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, secret redaction, and Orca / T3 Code adapters for CLI agent orchestration and handoffs.",
+  "version": "0.2.0",
+  "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, secret redaction, CLI, and Orca / T3 Code adapters for agent orchestration and handoffs.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/fatedawn/context-baton#readme",
@@ -12,7 +12,11 @@
   "bugs": {
     "url": "https://github.com/fatedawn/context-baton/issues"
   },
+  "bin": {
+    "context-baton": "./bin/context-baton.mjs"
+  },
   "files": [
+    "bin/",
     "src/",
     "scripts/",
     "docs/",
@@ -34,7 +38,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs"
+    "check": "node --check bin/context-baton.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs"
   },
   "keywords": [
     "agent-orchestration",
