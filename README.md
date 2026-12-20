@@ -16,13 +16,15 @@
 
 </div>
 
+![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
+
 ## One-line Quickstart
 
 ```bash
 npx --yes github:fatedawn/context-baton demo
 ```
 
-![context-baton animated terminal demo](./docs/demo.svg?v=2)
+![context-baton clean session rollover demo](./docs/rollover-demo.gif)
 
 > **What it never touches:** Never touches `auth.json` or provider credentials · **0** outbound network calls · Never kills live processes by default · **0** runtime dependencies.
 
@@ -67,6 +69,8 @@ context-baton check --json         # Classify terminal text from stdin or file
 context-baton redact               # Scrub secrets from stdin or file
 context-baton bench                # Reproducible modeled token-savings benchmark
 ```
+
+![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 ### T3 Code Adapter (`context-baton/adapters/t3-code`)
 

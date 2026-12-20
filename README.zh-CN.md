@@ -16,13 +16,15 @@
 
 </div>
 
+![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
+
 ## 一行命令体验
 
 ```bash
 npx --yes github:fatedawn/context-baton demo
 ```
 
-![context-baton animated terminal demo](./docs/demo.svg?v=2)
+![context-baton clean session rollover demo](./docs/rollover-demo.gif)
 
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
@@ -67,6 +69,8 @@ context-baton check --json         # 从 stdin 或文件判定终端会话状态
 context-baton redact               # 从 stdin 或文件脱敏敏感凭据
 context-baton bench                # 复现 Token 节省估算模型
 ```
+
+![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 ## T3 Code 接入示例
 
