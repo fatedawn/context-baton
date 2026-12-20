@@ -145,4 +145,4 @@ npm run check && node --test
 node scripts/bench-model.mjs
 ```
 
-Licensed under [MIT](./LICENSE). See [SETUP.md](./SETUP.md) for setup, permissions & FAQ, [SECURITY.md](./SECURITY.md) for our threat model, and [CHANGELOG.md](./CHANGELOG.md) for release notes.
+Licensed under [MIT](./LICENSE). See [SETUP.md](./SETUP.md) for setup, permissions & FAQ, [DESIGN_V1.1.md](./DESIGN_V1.1.md) for the v1.1 reliability & anti-drift design, [SECURITY.md](./SECURITY.md) for our threat model, and [CHANGELOG.md](./CHANGELOG.md) for release notes.
