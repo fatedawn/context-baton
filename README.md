@@ -2,7 +2,7 @@
 
 > **Pass the baton cleanly before your AI coding session hits context rot.** Zero-dependency session-state gating, secret-scrubbed 6-section handoffs, and PID-identity-verified cleanup for multi-agent CLIs. **MIT Licensed.**
 
-[English](#english) · [中文说明](#中文说明)
+[English](#english) · [中文说明](#中文说明) · [Setup & Playbook](./SETUP.md)
 
 ---
 

@@ -1,0 +1,87 @@
+# Setup & Token-Saving Playbook
+
+[English](#english) · [中文配置指南](#中文配置指南)
+
+---
+
+<a id="english"></a>
+
+## 1. Recommended Orca Baseline (Quality First, Tokens Second)
+
+- **Two-tier model hierarchy**: Top reasoning model *only* as coordinator (planning/architecture/review, ~15% of turns); faster workers at `high` effort for coding/tests (~85%).
+- **One topic = one isolated worktree**: Never pile unrelated tasks into one chat.
+- **Auto account switch** (if 2+ accounts): `Settings -> Accounts -> Switch accounts automatically`.
+- **Lean context thresholds**: Warn at **80K**, roll over at **90K–100K** (before 200K auto-compaction).
+- **Trim unused MCP servers** per workspace to shrink base prompt overhead.
+
+## 2. Clone & Verify (Zero Deps, No Agent Needed)
+
+```bash
+git clone https://github.com/fatedawn/context-baton.git
+cd context-baton
+npm run check && node --test
+node scripts/bench-model.mjs
+```
+
+## 3. Wire into Orca (Manual 5-Step Flow)
+
+Copy `src/` to `~/.orca/scripts/context-baton/`:
+1. **State gate**: Run `classifySessionOutput()` + `isSafeToRollover()` — rotate only on `IDLE`/`COMPLETED`.
+2. **6-section handoff** (outside git worktree, e.g. `~/.orca/handoffs/`): Goal, Active Workers, Verified Refs, Dead Ends, Pending TODOs, Pointers.
+3. **Scrub secrets**: Run `redactSecrets()` before saving summaries/logs.
+4. **PID guard**: Run `verifyPidIdentity(expected, current)` before stopping stale PIDs.
+5. **Track savings**: Call `appendMetricsLog()` on each rollover.
+
+## 4. Optional Coordinator Snippet
+
+```text
+Keep context lean: warn at 80K, roll over at 90K-100K via a 6-section handoff file outside git.
+Gate rollover with session-fsm (IDLE/COMPLETED only) and scrub secrets before saving.
+Keep planning/review on the coordinator and delegate coding/tests to high-effort workers.
+```
+
+## 5. When NOT to Roll Over
+
+Short tasks `<60K` tokens, tight cache-warm editing loops, or `UNKNOWN`/`WAITING_USER_ANSWER` states.
+
+---
+
+<a id="中文配置指南"></a>
+
+## 一、先把 Orca 本体配好（保质量 + 源头省 Token）
+
+- **主从分层**：强推理模型只做**主控**（规划/架构/验收，约 15% 轮次），编码和测试交给快模型 `high` 档**子代理**（约 85%）。
+- **一任务一独立 worktree**：不要把不相关需求塞进同一个长对话。
+- **多账号开自动切号**：`Settings -> Accounts -> Switch accounts automatically`。
+- **切窗阈值**：**80K 预警、90K–100K 切窗**（赶在 200K 自动压缩前交接）。
+- **精简 MCP**：关掉不用的工具服务，减少每轮固定上下文膨胀。
+
+## 二、克隆并本地验证（零依赖，无需 Agent 帮忙）
+
+```bash
+git clone https://github.com/fatedawn/context-baton.git
+cd context-baton
+npm run check && node --test
+node scripts/bench-model.mjs
+```
+
+## 三、手动接入 Orca（5 步）
+
+把 `src/` 放到 `~/.orca/scripts/context-baton/`：
+1. **状态门禁**：先跑 `classifySessionOutput()` + `isSafeToRollover()`，仅 `IDLE`/`COMPLETED` 允许切窗。
+2. **6 段交接单**（存仓库外 `~/.orca/handoffs/`）：目标与红线、在跑子代理、已验证引用、已排除死路、待办清单、源文档指针。
+3. **脱敏**：落盘前调 `redactSecrets()`。
+4. **PID 校验**：清旧进程前调 `verifyPidIdentity()`。
+5. **计量**：每次切窗调 `appendMetricsLog()`。
+
+## 四、可选：贴给主控 Agent 的一句话规则
+
+```text
+保持上下文精简：80K 预警、90K-100K 用 6 段交接单切窗（存仓库外）。
+切窗前必须过 session-fsm 状态门禁（仅 IDLE/COMPLETED），落盘前脱敏。
+主控只做规划与验收，编码和测试派给独立 worktree 的 high 档子代理。
+```
+
+## 五、什么时候不要切窗
+
+预计 `<60K` 的短任务、高频命中热缓存的连续小改，以及 `UNKNOWN` / `WAITING_USER_ANSWER` 状态。
