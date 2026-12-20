@@ -1,0 +1,28 @@
+{
+  "name": "context-baton",
+  "version": "0.1.0",
+  "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, and secret redaction for CLI agent orchestration and handoffs.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": "./src/rollover-core.mjs",
+    "./fsm": "./src/session-fsm.mjs",
+    "./guard": "./src/handoff-guard.mjs"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs"
+  },
+  "keywords": [
+    "agent-orchestration",
+    "state-machine",
+    "handoff",
+    "rollover",
+    "security",
+    "zero-dependency",
+    "cli"
+  ]
+}

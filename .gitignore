@@ -1,0 +1,11 @@
+node_modules/
+*.log
+*.lock
+*.bak*
+*.env
+.env.*
+auth.json
+coverage/
+dist/
+.DS_Store
+Thumbs.db
