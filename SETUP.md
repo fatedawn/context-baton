@@ -38,11 +38,17 @@ Copy `src/` to `~/.orca/scripts/context-baton/`:
 Keep context lean: warn at 80K, roll over at 90K-100K via a 6-section handoff file outside git.
 Gate rollover with session-fsm (IDLE/COMPLETED only) and scrub secrets before saving.
 Keep planning/review on the coordinator and delegate coding/tests to high-effort workers.
+Never spawn cross-provider subagents internally; let the host orchestrator launch external workers (e.g. `orca agent launch --agent antigravity ...`).
 ```
 
 ## 5. When NOT to Roll Over
 
 Short tasks `<60K` tokens, tight cache-warm editing loops, or `UNKNOWN`/`WAITING_USER_ANSWER` states.
+
+## 6. Cross-Provider Delegation Gotcha
+
+- **Never** tell a Codex coordinator inside a handoff prompt to "spawn Antigravity/Claude/Gemini subagents internally." Codex's built-in subagent tool cannot switch providers, so it silently spawns parallel high-tier Codex threads (even if labeled `antigravity_*`), multiplying quota burn on the same ChatGPT Plus account until it hits a session limit.
+- **Always** launch real cross-provider workers externally from the host orchestrator (e.g. `orca agent launch --agent antigravity ...`), keeping the top-tier coordinator strictly as a single low-token planner/reviewer.
 
 ---
 
@@ -80,11 +86,17 @@ node scripts/bench-model.mjs
 保持上下文精简：80K 预警、90K-100K 用 6 段交接单切窗（存仓库外）。
 切窗前必须过 session-fsm 状态门禁（仅 IDLE/COMPLETED），落盘前脱敏。
 主控只做规划与验收，编码和测试派给独立 worktree 的 high 档子代理。
+不要在内部跨模型派子代理；跨模型 worker 一律由宿主编排器在外部拉起（如 `orca agent launch --agent antigravity ...`）。
 ```
 
 ## 五、什么时候不要切窗
 
 预计 `<60K` 的短任务、高频命中热缓存的连续小改，以及 `UNKNOWN` / `WAITING_USER_ANSWER` 状态。
+
+## 六、跨模型派单避坑
+
+- **不要**在交接单里要求 Codex 主控“在内部拉起 Antigravity/Claude/Gemini 子代理”：Codex 内置子代理工具不能切换模型提供商，会静默开出多个并行高档 Codex 线程（哪怕命名成 `antigravity_*`），在同一 ChatGPT Plus 账号上成倍烧额度，直至触发会话限额。
+- **务必**由宿主编排器在外部拉起真正的跨模型 worker（例如 `orca agent launch --agent antigravity ...`），让顶层主控严格保持为单个低 Token 消耗的规划/验收者。
 
 ---
 
