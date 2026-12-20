@@ -12,17 +12,56 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-44%20passed-success.svg)](#empirical-verification)
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md) · [Watch Full Demo (MP4)](./docs/context-baton-demo.mp4)
 
 </div>
 
+[![context-baton 0-PII live demo preview](./docs/context-baton-demo-preview.gif)](./docs/context-baton-demo.mp4)
+
+<p align="center"><sub>28s real 0-PII terminal walkthrough · <a href="./docs/context-baton-demo.mp4">Download / play 1080p MP4 (3.86 MB)</a></sub></p>
+
 ![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
-## One-line Quickstart
+## 10-Second Quickstart
+
+Try the deterministic synthetic demo with zero side effects and zero network calls:
 
 ```bash
 npx --yes github:fatedawn/context-baton demo
 ```
+
+Pick the handoff mode that matches your tool (using only the CLI commands implemented in `bin/context-baton.mjs`):
+
+### 1. Automated New-Session Relay (Orca / Claude Code CLI / Codex CLI)
+
+Scripted orchestrators and CLI hosts can gate rollover on terminal state, collect a 0-token git snapshot, and launch a fresh window with the scrubbed handoff path:
+
+```bash
+# 1) Gate on terminal output (fails closed: only IDLE/COMPLETED allow rollover)
+npx --yes github:fatedawn/context-baton check transcript.txt --json
+
+# 2) Dry-run evaluate a live session status file (add --apply to write handoff & archive)
+npx --yes github:fatedawn/context-baton watch --status session.json --cwd . --handoff-dir .handoff --once --json
+
+# 3) Capture a 0-token git snapshot before launching a fresh CLI session
+npx --yes github:fatedawn/context-baton snapshot . --json
+```
+
+> **Host note:** `context-baton` itself does not invent provider-specific session APIs; your host script/orchestrator (e.g., Orca or a shell wrapper around Claude Code CLI / Codex CLI) reads the `safeToRollover` JSON verdict and starts the new session pointing at the generated handoff file.
+
+### 2. One-Click Handoff Continuation (Cursor / GUI Chat Panels)
+
+GUI editors and chat panels generally do **not** expose silent APIs to create or switch sessions programmatically. Instead, generate a scrubbed snapshot/handoff note locally and paste it into a new chat:
+
+```bash
+# Scrub secrets/tokens from copied context and save a clean handoff note outside git
+cat notes.txt | npx --yes github:fatedawn/context-baton redact > .handoff/next.md
+npx --yes github:fatedawn/context-baton snapshot . >> .handoff/next.md
+```
+
+Open a fresh chat window and paste `.handoff/next.md` to continue with verified repo state and zero leaked secrets.
+
+> **0-PII / Redaction tip:** `redact` scrubs common secret patterns (API keys, Bearer tokens, JWTs, PEM blocks, URL credentials, and common token prefixes) locally with **0** outbound network calls. Always review handoff files before sharing externally, and store them outside tracked commits (or in `.gitignore`).
 
 ![context-baton clean session rollover demo](./docs/rollover-demo.gif)
 
