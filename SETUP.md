@@ -85,3 +85,20 @@ node scripts/bench-model.mjs
 ## 五、什么时候不要切窗
 
 预计 `<60K` 的短任务、高频命中热缓存的连续小改，以及 `UNKNOWN` / `WAITING_USER_ANSWER` 状态。
+
+---
+
+## FAQ: Permissions, Cost & Idle Cleanup Rules (EN / 中文)
+
+- **API keys or tokens required? / 需要配 API 或消耗 Token 吗？**
+  - **No. 0 API keys, 0 LLM tokens.** Everything runs locally in deterministic Node.js scripts (no network calls, no model inference).
+  - **不需要，零 API、零 Token 消耗。** 全部检测、脱敏、状态机判定和清理都是纯本地确定性脚本执行（不联网、不调大模型）。
+- **Who runs the cleanup? / 是脚本自己执行还是模型执行？**
+  - **Pure local script** (you run it manually, on a timer, or let your Orca hook invoke it). Never depends on an LLM guessing PIDs.
+  - **纯本地脚本/插件自己执行**（手动触发、定时任务或 Orca 钩子调用），不让大模型去猜 PID。
+- **What permissions are needed? / 需要什么系统权限？**
+  - **Standard current-user permissions only** (no admin/sudo needed for your own agent processes): read/write `~/.orca/` and read local process metadata (`Get-CimInstance` on Windows / `ps` on macOS/Linux).
+  - **仅需当前普通用户权限**（无需管理员/root）：读写 `~/.orca/`，以及查询自己名下的进程信息（Windows `Get-CimInstance` / POSIX `ps`）。
+- **How does it decide what to clean? / 如何判定哪些进程可清理？**
+  - 4 deterministic checks (fail-closed): ① zero live Orca session lease & idle past `--idle-min` (default `60m`); ② exact `(name, creationTime, commandLine)` match via `verifyPidIdentity()` right before stopping (prevents PID-reuse kills); ③ supports `--dry-run` preview first; ④ skips active workers and scrubs `cmdPreview` via `redactSecrets()`.
+  - 4 条确定性硬规则（任一不满足直接跳过）：① 无存活会话租约且闲置超过 `--idle-min`（默认 60 分钟）；② 终止前再用 `verifyPidIdentity()` 核验 `(进程名, 启动时间, 命令行)` 防 PID 复用误杀；③ 支持 `--dry-run` 先预览；④ 绝不碰活跃任务，日志里的命令行先经 `redactSecrets()` 脱敏。
