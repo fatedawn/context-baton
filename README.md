@@ -7,10 +7,10 @@
 *Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.2-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-39%20passed-success.svg)](#empirical-verification)
+[![Tests](https://img.shields.io/badge/tests-44%20passed-success.svg)](#empirical-verification)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md)
 
@@ -32,7 +32,7 @@ npx --yes github:fatedawn/context-baton demo
 
 - **Coordinator quota saved (~96.8%, modeled)**: keeping a top reasoning model on 9 planning/review turns cuts input from `6.44M` to `0.21M` tokens vs. one 60-turn window.
 - **Worker tokens saved (~47.6%, modeled)**: 90K auto-rollover cuts 51 execution turns from `4.86M` to `2.55M` tokens (`-55.2%` overall single-model baseline `6.44M -> 2.88M`).
-- **39/39 tests passing, 0 dependencies, 0 API keys, 0 LLM tokens** (`npm run check && node --test`).
+- **44/44 tests passing, 0 dependencies, 0 API keys, 0 LLM tokens** (`npm run check && node --test`).
 
 ![Token Savings by Layer](./docs/token-savings.svg)
 
@@ -65,6 +65,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
 
 ```bash
 context-baton demo                 # Deterministic synthetic showcase (0 side effects)
+context-baton watch --status s.json --once --json  # Auto-gate & safe archive (dry-run default)
 context-baton snapshot . --json    # 0-token git snapshot
 context-baton check --json         # Classify terminal text from stdin or file
 context-baton redact               # Scrub secrets from stdin or file
@@ -94,7 +95,7 @@ if (check.safeToRollover) {
 
 | Metric | Result | Source |
 |---|---|---|
-| Unit, CLI & security tests (incl. T3 Code adapter) | **39 / 39 passed**, 0 failed | `node --test` |
+| Unit, CLI & security tests (incl. T3 Code adapter) | **44 / 44 passed**, 0 failed | `node --test` |
 | Stale `agy.exe` reap (multi-window parallel runs, Windows) | `18 -> 1`, **+3.33 GB** free RAM | Real run (PID-verified safe reap) |
 | Full idle cleanup (multi-window parallel runs, Windows) | **53** stopped, commit **85.4% -> 73.0%** (`-5.76 GiB`) | Real run (PID-verified safe reap) |
 | 60-turn single vs. 90K rollover | `6.44M -> 2.88M` (**-55.2%**) | `node scripts/bench-model.mjs` |

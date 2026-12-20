@@ -8,6 +8,7 @@ import {
   collectGitSnapshot,
   redactSecrets,
 } from "../src/rollover-core.mjs";
+import { startWatcher } from "../src/watch.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,30 +18,43 @@ const BENCH_PATH = path.resolve(__dirname, "..", "scripts", "bench-model.mjs");
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(PKG_PATH, "utf8"));
-    return String(pkg.version || "0.2.0");
+    return String(pkg.version || "1.0.2");
   } catch {
-    return "0.2.0";
+    return "1.0.2";
   }
 }
 
+function getFlagValue(args, name) {
+  const idx = args.indexOf(name);
+  if (idx === -1 || idx + 1 >= args.length) return null;
+  return args[idx + 1];
+}
+
 function printHelp() {
-  console.log(`context-baton v${getVersion()} — Zero-dependency session-state gating & secret-scrubbed handoffs
+  console.log(`context-baton v${getVersion()} — Zero-dependency session-state gating, watcher & secret-scrubbed handoffs
 
 Usage:
   context-baton <command> [options]
 
 Commands:
   demo              Run a deterministic synthetic showcase (no files touched, 0 network)
+  watch             Poll session state and safely roll over / archive old window
   snapshot [cwd]    Collect a 0-token git snapshot (supports --json)
   check [file]      Classify terminal output from file or stdin (supports --json)
   redact [file]     Scrub secrets from file or stdin
   bench             Run the modeled token-savings benchmark
   help              Show this help message
 
-Options:
-  --json            Output structured JSON (for snapshot and check)
-  -h, --help        Show this help message
-  -v, --version     Show version number
+Watch Options:
+  --status <file>       JSON status file containing sessionId, tokens, output/transcript
+  --transcript <file>   Optional terminal transcript file to classify
+  --cwd <dir>           Repository directory for 0-token git snapshot
+  --handoff-dir <dir>   Output directory for scrubbed 6-section handoff markdown
+  --threshold <n>       Token threshold for rollover (default: 90000)
+  --interval <ms>       Poll interval in milliseconds (default: 30000)
+  --once                Evaluate once and exit (cron / Task Scheduler friendly)
+  --apply               Enable writes & hooks (dry-run safe by default)
+  --json                Output structured JSON
 
 Guarantees:
   - Never touches auth.json or provider credentials
@@ -81,7 +95,7 @@ function runDemo() {
     "## 4. Git State (0-token snapshot)",
     "Branch: `main` @ `8b52221` | Clean (synthetic demo)",
     "## 5. Key Files / Entrypoints",
-    "- `src/session-fsm.mjs`, `src/handoff-guard.mjs`, `src/rollover-core.mjs`",
+    "- `src/session-fsm.mjs`, `src/handoff-guard.mjs`, `src/rollover-core.mjs`, `src/watch.mjs`",
     "## 6. Next Concrete Steps",
     "- Open a fresh window and resume from verified state.",
   ].join("\n");
@@ -144,6 +158,43 @@ function runBench() {
   process.stdout.write(out);
 }
 
+async function runWatch(args) {
+  const statusFile = getFlagValue(args, "--status");
+  const transcriptFile = getFlagValue(args, "--transcript");
+  const cwd = getFlagValue(args, "--cwd") || process.cwd();
+  const handoffDir = getFlagValue(args, "--handoff-dir") || path.join(cwd, ".handoff");
+  const thresholdRaw = getFlagValue(args, "--threshold");
+  const intervalRaw = getFlagValue(args, "--interval");
+  const threshold = thresholdRaw !== null ? Number(thresholdRaw) : 90000;
+  const intervalMs = intervalRaw !== null ? Number(intervalRaw) : 30000;
+  const once = args.includes("--once");
+  const apply = args.includes("--apply");
+  const jsonFlag = args.includes("--json");
+
+  if (!statusFile && !transcriptFile) {
+    console.error("watch requires --status <file> or --transcript <file>.");
+    process.exit(1);
+  }
+
+  await startWatcher({
+    statusFile,
+    transcriptFile,
+    cwd: path.resolve(cwd),
+    handoffDir: path.resolve(handoffDir),
+    threshold,
+    intervalMs,
+    once,
+    apply,
+    onTick(res) {
+      if (jsonFlag) {
+        console.log(JSON.stringify(res));
+      } else {
+        console.log(`[watch] action=${res.action} reason=${res.reason} tokens=${res.tokens}/${res.threshold} apply=${res.apply}`);
+      }
+    },
+  });
+}
+
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const rest = argv.slice(1);
@@ -154,6 +205,8 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   console.log(getVersion());
 } else if (cmd === "demo") {
   runDemo();
+} else if (cmd === "watch") {
+  await runWatch(rest);
 } else if (cmd === "snapshot") {
   runSnapshot(rest);
 } else if (cmd === "check") {

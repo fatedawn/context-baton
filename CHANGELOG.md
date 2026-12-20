@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-19
+
+### Added
+- Zero-dependency automatic watcher (`src/watch.mjs`, exported as `context-baton/watch`) and `context-baton watch` CLI subcommand (`--status`, `--transcript`, `--cwd`, `--handoff-dir`, `--threshold`, `--interval`, `--once`, `--apply`, `--json`).
+- Safe ordered rollover & archive pipeline: threshold gate -> `session-fsm` `IDLE`/`COMPLETED` verification -> `checkRotation` guardrails -> 0-token `collectGitSnapshot` -> atomic secret-scrubbed 6-section handoff -> safe `onRollover` launch -> `archiveOld`/`closeOld` **only after** successor succeeds AND `verifyPidIdentity` passes.
+- Dry-run safe by default unless `--apply` is explicitly passed; zero shell interpolation (`execFileSync` argument arrays only).
+- Unit test suite `test/watch.test.mjs` covering below-threshold, busy-blocked, dry-run safety, successful rollover + ordered archive, and failed-successor rollback protection (**44/44** tests passing).
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
