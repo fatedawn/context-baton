@@ -2,9 +2,9 @@
 
 # context-baton
 
-**在 AI 编程会话出现上下文退化前，干净利落地完成接力切窗。**
+**帮 AI 编程省下 55%–97% 的 Token 消耗，不丢上下文、不丢约束、不丢未提交改动。**
 
-面向 **Orca 与 T3 Code**（及其他多 Agent CLI）的独立、零依赖会话状态门禁、确定性 Git 快照、脱敏 6 段交接、命令行工具与 PID 身份核验工具集。
+*让 Orca 与 T3 Code 的长任务一直保持轻量高速，避免对话膨胀烧光高价配额（估算模型：主控配额省约 96.8%，子代理与单模型基线省约 47.6%–55.2%）。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](./CHANGELOG.md)
@@ -22,7 +22,7 @@
 npx --yes github:fatedawn/context-baton demo
 ```
 
-![context-baton animated terminal demo](./docs/demo.svg)
+![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
@@ -46,7 +46,9 @@ npx --yes github:fatedawn/context-baton demo
 | **Antigravity** | 兼容 | Core Guard + `verifyPidIdentity` | Windows 实测闲置 `agy.exe` PID 身份安全回收 |
 | **Generic CLI** | 兼容 | `session-fsm` + `bin/context-baton.mjs` | 未识别输出一律 fail-closed 判为 `UNKNOWN` |
 
-## 定位与设计
+## 实现原理
+
+通过 **会话状态门禁**、**零 Token Git 快照**、**落盘凭据脱敏与 6 段交接校验**、**PID 身份核验** 实现安全切窗。完全独立的原创工具集，**无任何第三方依赖或外部代码复用**。
 
 ```text
 Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
@@ -54,7 +56,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-完全独立的原创工具集，**无任何第三方依赖或外部代码复用**，按自己的工程实践实现终端状态门禁、零 Token Git 快照、落盘脱敏、6 段交接校验与 PID 身份核验。**同时面向 [Orca](https://github.com/stablyai/orca) 与 T3 Code**（通过 `src/adapters/t3-code.mjs` 适配器接入），也可兼容任意多 Agent CLI。
+**同时面向 [Orca](https://github.com/stablyai/orca) 与 T3 Code**（通过 `src/adapters/t3-code.mjs` 适配器接入），也可兼容任意多 Agent CLI。
 
 ## CLI 命令（`context-baton`）
 

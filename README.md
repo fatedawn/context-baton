@@ -2,9 +2,9 @@
 
 # context-baton
 
-**Pass the baton cleanly before your AI coding session hits context rot.**
+**Cut AI coding token burn by 55%–97% — without losing context or uncommitted code.**
 
-Standalone, zero-dependency session-state gating, deterministic git snapshots, secret-scrubbed 6-section handoffs, CLI, and PID-identity-verified cleanup for **Orca & T3 Code** (and other multi-agent coding CLIs).
+*Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](./CHANGELOG.md)
@@ -22,7 +22,7 @@ Standalone, zero-dependency session-state gating, deterministic git snapshots, s
 npx --yes github:fatedawn/context-baton demo
 ```
 
-![context-baton animated terminal demo](./docs/demo.svg)
+![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 > **What it never touches:** Never touches `auth.json` or provider credentials · **0** outbound network calls · Never kills live processes by default · **0** runtime dependencies.
 
@@ -46,7 +46,9 @@ npx --yes github:fatedawn/context-baton demo
 | **Antigravity** | Compatible | Core Guard + `verifyPidIdentity` | Verified stale `agy.exe` PID-identity cleanup on Windows |
 | **Generic CLI** | Compatible | `session-fsm` + `bin/context-baton.mjs` | Fail-closed `UNKNOWN` on unrecognized output |
 
-## Architecture
+## Architecture / How It Works
+
+`context-baton` combines **session-state gating**, **0-token git snapshots**, **secret-scrubbed 6-section handoffs**, and **PID-identity-verified cleanup** with zero third-party runtime dependencies and no copied upstream code.
 
 ```text
 Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
@@ -54,7 +56,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-Independent standalone toolkit with **zero third-party runtime dependencies** and no copied upstream code. **Built for [Orca](https://github.com/stablyai/orca)** and **T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
+**Built for [Orca](https://github.com/stablyai/orca)** and **T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
 
 ### CLI Commands (`context-baton`)
 

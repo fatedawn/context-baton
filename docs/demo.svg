@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 398" width="880" height="398" role="img" aria-label="context-baton animated terminal demo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 392" width="880" height="392" role="img" aria-label="context-baton animated terminal demo">
   <style>
     .bg { fill: #0d1117; }
     .chrome { fill: #161b22; }
@@ -22,14 +22,14 @@
     @media (prefers-reduced-motion: no-preference) {
       .line { animation: fadeIn 0.35s ease both; }
       .l1 { animation-delay: 0.15s; }
-      .l2 { animation-delay: 0.75s; }
-      .l3 { animation-delay: 1.35s; }
-      .l4 { animation-delay: 1.95s; }
-      .l5 { animation-delay: 2.55s; }
-      .l6 { animation-delay: 3.15s; }
-      .l7 { animation-delay: 3.75s; }
-      .l8 { animation-delay: 4.35s; }
-      .l9 { animation-delay: 4.95s; }
+      .l2 { animation-delay: 0.70s; }
+      .l3 { animation-delay: 1.25s; }
+      .l4 { animation-delay: 1.80s; }
+      .l5 { animation-delay: 2.35s; }
+      .l6 { animation-delay: 2.90s; }
+      .l7 { animation-delay: 3.45s; }
+      .l8 { animation-delay: 4.00s; }
+      .l9 { animation-delay: 4.55s; }
       .cursor { animation: blink 1s step-end infinite; }
     }
     @keyframes fadeIn {
@@ -42,70 +42,28 @@
     }
   </style>
 
-  <rect class="bg" x="1" y="1" width="878" height="396" rx="12" />
-  <path class="chrome" d="M1 13 Q1 1 13 1 H867 Q879 1 879 13 V40 H1 Z" />
-  <line x1="1" y1="40" x2="879" y2="40" stroke="#30363d" stroke-width="1" />
-  <circle class="dot-r" cx="22" cy="20" r="6" />
-  <circle class="dot-y" cx="42" cy="20" r="6" />
-  <circle class="dot-g" cx="62" cy="20" r="6" />
-  <text class="title" x="440" y="24" text-anchor="middle">context-baton &#8212; zero-dep session gating demo (0 network)</text>
+  <rect class="bg" x="1" y="1" width="878" height="390" rx="12" />
+  <path class="chrome" d="M1 13 Q1 1 13 1 H867 Q879 1 879 13 V42 H1 Z" />
+  <line x1="1" y1="42" x2="879" y2="42" stroke="#30363d" stroke-width="1" />
+  <circle class="dot-r" cx="22" cy="21" r="6" />
+  <circle class="dot-y" cx="42" cy="21" r="6" />
+  <circle class="dot-g" cx="62" cy="21" r="6" />
+  <text class="title" x="440" y="25" text-anchor="middle">context-baton &#8212; zero-dep session gating demo (0 network)</text>
 
-  <g class="mono" transform="translate(28, 74)" xml:space="preserve">
-    <g transform="translate(0, 0)">
-      <g class="line l1">
-        <text x="0" y="0"><tspan class="prompt">$</tspan><tspan class="cmd"> npx --yes github:fatedawn/context-baton demo</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 32)">
-      <g class="line l2">
-        <text class="muted" x="0" y="0">context-baton v0.2.0 &#8212; synthetic demo (no files touched, 0 network)</text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 70)">
-      <g class="line l3">
-        <text x="0" y="0"><tspan class="warn">[GATE]</tspan><tspan class="txt">    PROCESSING spinner detected </tspan><tspan class="muted">&#8594; </tspan><tspan class="warn">BLOCKED</tspan><tspan class="muted"> (safeToRollover=false)</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 104)">
-      <g class="line l4">
-        <text x="0" y="0"><tspan class="ok">[GATE]</tspan><tspan class="txt">    COMPLETED idle prompt       </tspan><tspan class="muted">&#8594; </tspan><tspan class="ok">SAFE TO ROLLOVER</tspan><tspan class="muted"> (safeToRollover=true)</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 140)">
-      <g class="line l5">
-        <text x="0" y="0"><tspan class="cyan">[GIT]</tspan><tspan class="txt">     0-token snapshot </tspan><tspan class="muted">| </tspan><tspan class="txt">main @ 8b52221 </tspan><tspan class="muted">| </tspan><tspan class="ok">0 dirty files</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 176)">
-      <g class="line l6">
-        <text x="0" y="0"><tspan class="amber">[SCRUB]</tspan><tspan class="txt">   synthetic API key / Bearer token </tspan><tspan class="muted">&#8594; </tspan><tspan class="amber">[REDACTED]</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 212)">
-      <g class="line l7">
-        <text x="0" y="0"><tspan class="purple">[HANDOFF]</tspan><tspan class="txt"> 6-section markdown ready </tspan><tspan class="muted">(Goal, Progress, Constraints, Git, Files, Next)</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 248)">
-      <g class="line l8">
-        <text x="0" y="0"><tspan class="ok">[SAVINGS]</tspan><tspan class="txt"> single-model baseline: </tspan><tspan class="ok">-55.2%</tspan><tspan class="muted"> (6.44M &#8594; 2.88M) | </tspan><tspan class="txt">coordinator: </tspan><tspan class="ok">-96.8%</tspan></text>
-      </g>
-    </g>
-
-    <g transform="translate(0, 286)">
-      <g class="line l9">
-        <text class="prompt" x="0" y="0">$</text>
-        <rect class="cursor" x="16" y="-12" width="9" height="16" rx="1" />
-      </g>
+  <g class="mono" xml:space="preserve">
+    <text class="line l1" x="28" y="88"><tspan class="prompt">$</tspan><tspan class="cmd"> npx --yes github:fatedawn/context-baton demo</tspan></text>
+    <text class="line l2 muted" x="28" y="120">context-baton v0.2.0 &#8212; synthetic demo (no files touched, 0 network)</text>
+    <text class="line l3" x="28" y="152"><tspan class="warn">[GATE]</tspan><tspan class="txt">    PROCESSING spinner detected </tspan><tspan class="muted">&#8594; </tspan><tspan class="warn">BLOCKED</tspan><tspan class="muted"> (safeToRollover=false)</tspan></text>
+    <text class="line l4" x="28" y="184"><tspan class="ok">[GATE]</tspan><tspan class="txt">    COMPLETED idle prompt       </tspan><tspan class="muted">&#8594; </tspan><tspan class="ok">SAFE TO ROLLOVER</tspan><tspan class="muted"> (safeToRollover=true)</tspan></text>
+    <text class="line l5" x="28" y="216"><tspan class="cyan">[GIT]</tspan><tspan class="txt">     0-token snapshot </tspan><tspan class="muted">| </tspan><tspan class="txt">main @ 8b52221 </tspan><tspan class="muted">| </tspan><tspan class="ok">0 dirty files</tspan></text>
+    <text class="line l6" x="28" y="248"><tspan class="amber">[SCRUB]</tspan><tspan class="txt">   synthetic API key / Bearer token </tspan><tspan class="muted">&#8594; </tspan><tspan class="amber">[REDACTED]</tspan></text>
+    <text class="line l7" x="28" y="280"><tspan class="purple">[HANDOFF]</tspan><tspan class="txt"> 6-section markdown ready </tspan><tspan class="muted">(Goal, Progress, Constraints, Git, Files, Next)</tspan></text>
+    <text class="line l8" x="28" y="312"><tspan class="ok">[SAVINGS]</tspan><tspan class="txt"> single-model baseline: </tspan><tspan class="ok">-55.2%</tspan><tspan class="muted"> (6.44M &#8594; 2.88M) | </tspan><tspan class="txt">coordinator: </tspan><tspan class="ok">-96.8%</tspan></text>
+    <g class="line l9">
+      <text class="prompt" x="28" y="344">$</text>
+      <rect class="cursor" x="44" y="332" width="9" height="16" rx="1" />
     </g>
   </g>
 
-  <rect class="border" x="1" y="1" width="878" height="396" rx="12" />
+  <rect class="border" x="1" y="1" width="878" height="390" rx="12" />
 </svg>
