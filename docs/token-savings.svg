@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 246" width="760" height="246" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+<rect width="760" height="246" rx="12" fill="#0f172a"/>
+<text x="30" y="36" fill="#f8fafc" font-size="16" font-weight="700">60-Turn Engineering Session: Modeled Cumulative Input Tokens</text>
+<text x="30" y="56" fill="#94a3b8" font-size="11.5">Reproducible analytical model (node scripts/bench-model.mjs) · Base 12K, +3.2K/turn, 90K rollover, 3K handoff</text>
+<text x="30" y="102" fill="#e2e8f0" font-size="13" font-weight="600">Single Window (baseline)</text>
+<rect x="225" y="84" width="395" height="28" rx="6" fill="#ef4444"/>
+<text x="630" y="103" fill="#fca5a5" font-size="13" font-weight="700">6.44M tok</text>
+<text x="30" y="150" fill="#e2e8f0" font-size="13" font-weight="600">context-baton (90K)</text>
+<rect x="225" y="132" width="177" height="28" rx="6" fill="#38bdf8"/>
+<text x="412" y="151" fill="#7dd3fc" font-size="13" font-weight="700">2.88M tok (-55.2%)</text>
+<text x="30" y="198" fill="#e2e8f0" font-size="13" font-weight="600">90K + 15/85 Tiering*</text>
+<rect x="225" y="180" width="57" height="28" rx="6" fill="#10b981"/>
+<text x="292" y="199" fill="#6ee7b7" font-size="13" font-weight="700">~0.92M eq. (-~84%)*</text>
+<text x="30" y="232" fill="#64748b" font-size="10.5">*Illustrative cost-equivalent weight (15% coordinator + 85% worker at 0.2x unit cost). Not live billing data.</text>
+</svg>
