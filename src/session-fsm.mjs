@@ -2,27 +2,49 @@ import { redactSecrets } from "./handoff-guard.mjs";
 /**
  * session-fsm.mjs — Pure, zero-dependency CAO-style session output state machine.
  */
-const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
+// Strip CSI sequences and OSC sequences terminated by either BEL (\x07) or ST (\x1b\\).
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+
 function normalizeLines(input) {
   if (typeof input !== "string") return [];
   return input.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
 }
+
 function stripFencedCodeBlocks(lines) {
   const out = [];
-  let inFence = false;
+  let fenceChar = null;
+  let fenceLen = 0;
+
   for (const line of lines) {
-    if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
-    if (!inFence) out.push(line);
+    const match = FENCE_OPEN_RE.exec(line);
+    if (!fenceChar) {
+      if (match) {
+        fenceChar = match[1][0];
+        fenceLen = match[1].length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
   }
-  return out;
+  return { lines: out, unclosedFence: fenceChar !== null };
 }
+
 function isMarkdownBlockquote(line) {
   return /^\s*>\s+\S+/.test(line);
 }
+
 function isRuleLine(line) {
   const t = line.trim();
   return t.length >= 6 && /^[\u2500\u2501\-=_]{6,}$/.test(t);
 }
+
 function isEmptyPromptText(line) {
   const t = line.trim();
   return (
@@ -32,6 +54,7 @@ function isEmptyPromptText(line) {
     /^[\u2502│]\s*[\u203a>❯]?\s*[\u2502│]$/.test(t)
   );
 }
+
 function findTrailingIdlePrompt(lines) {
   let end = lines.length - 1;
   while (end >= 0 && lines[end].trim() === "") end--;
@@ -54,6 +77,7 @@ function findTrailingIdlePrompt(lines) {
   }
   return { found: false, promptStartIndex: -1, style: null };
 }
+
 const PROCESSING_RE = [
   /^\s*[•◦⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●○]\s*(Thinking|Working|Running|Streaming|Generating|Reasoning|Searching|Reading|Executing|Compiling|Waiting for|Esc to interrupt)/i,
   /\(\s*\d+[smh]?\s*•\s*esc\s+to\s+interrupt\s*\)/i,
@@ -62,6 +86,7 @@ const PROCESSING_RE = [
   /^\s*Streaming response\b/i,
   /^\s*\[(thinking|working|running|streaming)\]/i,
 ];
+
 const WAITING_USER_RE = [
   /\[[yY]\/[nN]\]/, /\([yY]\/[nN]\)/,
   /\b(Do you want to|Would you like to|Allow this|Approve this|Confirm|Proceed\?)/i,
@@ -70,10 +95,12 @@ const WAITING_USER_RE = [
   /\bPermission required\b/i,
   /\brequires? (your )?(approval|confirmation)\b/i,
 ];
+
 const USAGE_LIMIT_RE = /\b(429|rate[ _-]?limit|usage[ _-]?limit|quota exceeded|too many requests|out of credits|hit your .*limit)\b/i;
 const AUTH_ERROR_RE = /\b(401|403|unauthorized|invalid[ _-]?api[ _-]?key|authentication failed|not logged in|token expired|login required|requires authentication)\b/i;
 const TRANSIENT_ERROR_RE = /\b(ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|502|503|504|bad gateway|service unavailable|network error|connection (lost|reset|refused|timed out)|stream disconnected|traceback \(most recent call last\)|unhandled (promise )?rejection|segmentation fault|panic:|fatal error)\b/i;
 const GENERIC_ERROR_RE = /^\s*(error|failed|exception|fatal|crash)[:!]\s+\S+/i;
+
 export function extractLastAssistantMessage(text) {
   const lines = normalizeLines(text);
   if (lines.length === 0) return null;
@@ -95,10 +122,21 @@ export function extractLastAssistantMessage(text) {
   const cleaned = slice.join("\n").replace(/^(assistant|codex|gemini|claude|agent)\s*[:：]\s*/i, "").trim();
   return cleaned.length > 0 ? redactSecrets(cleaned) : null;
 }
+
 export function classifySessionOutput(text, opts = {}) {
   const tailSize = Number.isFinite(opts.tailLines) && opts.tailLines > 0 ? opts.tailLines : 30;
   const lines = normalizeLines(text);
-  const scanLines = stripFencedCodeBlocks(lines).filter((l) => !isMarkdownBlockquote(l));
+  const stripped = stripFencedCodeBlocks(lines);
+  if (stripped.unclosedFence) {
+    return {
+      state: "UNKNOWN",
+      reason: "unclosed_code_fence",
+      errorKind: null,
+      promptStyle: null,
+      safeToRollover: false,
+    };
+  }
+  const scanLines = stripped.lines.filter((l) => !isMarkdownBlockquote(l));
   const nonEmpty = scanLines.filter((l) => l.trim() !== "");
   if (nonEmpty.length === 0)
     return { state: "UNKNOWN", reason: "empty_output", errorKind: null, promptStyle: null, safeToRollover: false };
@@ -131,6 +169,7 @@ export function classifySessionOutput(text, opts = {}) {
   }
   return { state: "UNKNOWN", reason: "unrecognized_tail_no_idle_prompt", errorKind: null, promptStyle: null, safeToRollover: false };
 }
+
 export function isSafeToRollover(stateResult) {
   if (!stateResult || typeof stateResult !== "object") return false;
   return stateResult.state === "IDLE" || stateResult.state === "COMPLETED";

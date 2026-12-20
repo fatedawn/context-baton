@@ -10,4 +10,8 @@ test("avoid low-memory rotation, leave old session intact",()=>assert.throws(()=
 test("known idle and enough memory passes",()=>assert.doesNotThrow(()=>checkRotation({oldSessionId:"another",history:[row()],freeBytes:8*GiB,now})));
 const base={dispatchId:"ctx_a",runId:"r",workerState:"succeeded",dispatchStatus:"completed",terminalState:"reclaimable",resource:{ownerDispatchId:"ctx_a",ownershipState:"owned",releaseState:"reclaimable",autoReleaseAt:now-1},projection:{host:{kind:"local"},stage:{activity:"done"},liveness:{verdict:"live"}}};
 test("only proven settled owned local workers can be scheduled for release",()=>assert.deepEqual(safeReleaseIds([base,{...base,dispatchId:"ctx_b"},{...base,terminalState:"retained"},{...base,resource:{...base.resource,retainedReason:"user_requested"}},{...base,projection:{...base.projection,host:{kind:"remote"}}},{...base,projection:{...base.projection,stage:{activity:"working"}}},{...base,resource:{...base.resource,autoReleaseAt:now+1}}],"r",now),["ctx_a"]));
-test("takeover instructions avoid persistent keep-open default and reusing live worker",()=>assert.match(takeoverPolicy,/.*--keep-open.*/s));
+test("takeover instructions avoid persistent keep-open default and reusing live worker", () => {
+  assert.match(takeoverPolicy, /--keep-open/);
+  assert.match(takeoverPolicy, /Do not reuse a live worker/i);
+  assert.doesNotMatch(takeoverPolicy, /[\u4e00-\u9fff]/);
+});

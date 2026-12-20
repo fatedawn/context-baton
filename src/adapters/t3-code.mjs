@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import crypto from "node:crypto";
 import {
   collectGitSnapshot,
   evaluateRollover,
@@ -23,13 +24,27 @@ function extractItemText(item) {
   return "";
 }
 
+function parseNonNegativeTokenCount(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /**
  * Normalize a T3 Code thread snapshot (object or JSON string) into a compact shape.
  */
 export function normalizeT3Thread(input) {
-  const raw = typeof input === "string" ? JSON.parse(input) : input;
-  if (!raw || typeof raw !== "object") {
-    throw new TypeError("T3 Code thread must be an object or JSON string.");
+  let raw;
+  if (typeof input === "string") {
+    try {
+      raw = JSON.parse(input);
+    } catch (err) {
+      throw new TypeError(`Invalid T3 Code thread JSON: ${err.message}`);
+    }
+  } else {
+    raw = input;
+  }
+
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new TypeError("T3 Code thread must be a plain object or JSON object string.");
   }
 
   const items = Array.isArray(raw.items)
@@ -51,20 +66,23 @@ export function normalizeT3Thread(input) {
 
   const status = String(raw.status ?? raw.state ?? "unknown").toLowerCase();
   const cwd = raw.cwd || raw.worktreePath || raw.repoPath || process.cwd();
-  const tokenCount = Number.isFinite(raw.inputTokens)
-    ? raw.inputTokens
-    : Number.isFinite(raw.tokenCount)
-      ? raw.tokenCount
-      : Number.isFinite(raw.usage?.input_tokens)
-        ? raw.usage.input_tokens
-        : null;
+  const tokenCount =
+    parseNonNegativeTokenCount(raw.inputTokens) ??
+    parseNonNegativeTokenCount(raw.tokenCount) ??
+    parseNonNegativeTokenCount(raw.usage?.input_tokens) ??
+    parseNonNegativeTokenCount(raw.usage?.inputTokens);
+
+  const turnCount =
+    typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0
+      ? raw.turnCount
+      : items.length;
 
   return {
     id: String(raw.id || raw.threadId || "unknown"),
     title: String(raw.title || "Untitled T3 Code thread"),
     cwd: String(cwd),
     status,
-    turnCount: Number.isFinite(raw.turnCount) ? raw.turnCount : items.length,
+    turnCount,
     tokenCount,
     items,
     transcript,
@@ -108,8 +126,8 @@ export function evaluateT3Rollover({
 
   return {
     adapter: "t3-code",
-    threadId: norm.id,
-    title: norm.title,
+    threadId: redactSecrets(norm.id),
+    title: redactSecrets(norm.title),
     status: norm.status,
     tokenCount: norm.tokenCount,
     maxTokens,
@@ -137,7 +155,7 @@ export function buildT3HandoffMarkdown({
   const norm = normalizeT3Thread(thread);
   const git = includeGitSnapshot ? collectGitSnapshot(norm.cwd) : null;
   const listOrDash = (arr) =>
-    arr && arr.length > 0 ? arr.map((x) => `- ${x}`).join("\n") : "- None recorded.";
+    Array.isArray(arr) && arr.length > 0 ? arr.map((x) => `- ${x}`).join("\n") : "- None recorded.";
 
   const rawMd = [
     `# T3 Code Handoff: ${norm.title}`,
@@ -163,20 +181,30 @@ export function buildT3HandoffMarkdown({
     `> Source thread: \`${norm.id}\` | Turns: ${norm.turnCount} | Input tokens: ${norm.tokenCount ?? "unknown"}`,
   ].join("\n");
 
-  const scrubbed = redactSecrets(rawMd);
-  return typeof scrubbed === "string" ? scrubbed : scrubbed.text ?? rawMd;
+  return redactSecrets(rawMd);
 }
 
 /**
- * Write a scrubbed T3 Code handoff markdown file with owner-only permissions.
+ * Write a scrubbed T3 Code handoff markdown file atomically with owner-only POSIX mode.
+ * Note: on Windows NTFS, file mode 0o600 does not restrict ACLs for other local accounts.
  */
 export function writeT3Handoff({ outPath, ...opts }) {
   if (!outPath) {
     throw new Error("outPath is required.");
   }
   const markdown = buildT3HandoffMarkdown(opts);
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, markdown, { encoding: "utf8", mode: 0o600 });
+  const dir = dirname(outPath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = join(dir, `.${basename(outPath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  try {
+    writeFileSync(tmpPath, markdown, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, outPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
   return {
     path: outPath,
     bytes: Buffer.byteLength(markdown, "utf8"),

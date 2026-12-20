@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -72,6 +72,8 @@ test("buildT3HandoffMarkdown and writeT3Handoff redact secrets and emit 6 sectio
     assert.match(text, /## 1\. Goal/);
     assert.match(text, /## 4\. Git State/);
     assert.match(text, /## 6\. Next Concrete Steps/);
+    const files = readdirSync(dir);
+    assert.deepEqual(files, ["handoff.md"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

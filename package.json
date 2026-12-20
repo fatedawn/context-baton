@@ -4,6 +4,25 @@
   "description": "Zero-dependency session state machine, rotation guards, PID-identity verification, secret redaction, and Orca / T3 Code adapters for CLI agent orchestration and handoffs.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/fatedawn/context-baton#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fatedawn/context-baton.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fatedawn/context-baton/issues"
+  },
+  "files": [
+    "src/",
+    "scripts/",
+    "docs/",
+    "README.md",
+    "README.zh-CN.md",
+    "SETUP.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=20.0.0"
   },
@@ -15,7 +34,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/adapters/t3-code.mjs"
+    "check": "node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs"
   },
   "keywords": [
     "agent-orchestration",

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 
 const GiB = 1024 ** 3;
 const DEFAULT_LOCK_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
@@ -7,7 +8,7 @@ const DEFAULT_PENDING_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_RELEASE_CAP = 10;
 
 export const takeoverPolicy =
-  "： Run ，； --keep-open；。 worker ，。 worker  Orca 。 AGY/Codex ；。";
+  "Start each handoff in a fresh Run without persistent --keep-open by default. Do not reuse a live worker from the previous window. Let the host orchestrator (e.g. Orca) launch external AGY/Codex workers rather than spawning cross-provider subagents internally.";
 
 export function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -22,14 +23,19 @@ export function isProcessAlive(pid) {
 
 export function checkRotation({
   oldSessionId,
-  history,
+  history = [],
   freeBytes,
   now = Date.now(),
   forceRetryPending = false,
   pendingTtlMs = DEFAULT_PENDING_TTL_MS,
-}) {
+} = {}) {
+  const safeHistory = Array.isArray(history) ? history : [];
+  const srcId = typeof oldSessionId === "string" ? oldSessionId.trim() : "";
   const previous =
-    oldSessionId && [...history].reverse().find((h) => h.oldSessionId === oldSessionId);
+    srcId.length > 0
+      ? [...safeHistory].reverse().find((h) => h && h.oldSessionId === srcId)
+      : null;
+
   if (previous?.newSessionId) {
     throw new Error(
       "This source was already handed off; open successor " +
@@ -56,11 +62,14 @@ export function checkRotation({
     );
   }
   if (
-    history.some((h) => {
-      if (forceRetryPending && h.status === "pending" && !h.newSessionId && h.oldSessionId === oldSessionId) {
+    safeHistory.some((h) => {
+      if (!h) return false;
+      if (forceRetryPending && h.status === "pending" && !h.newSessionId && srcId && h.oldSessionId === srcId) {
         return false;
       }
-      const age = now - Date.parse(h.ts);
+      const tsMs = Date.parse(h.ts);
+      if (!Number.isFinite(tsMs)) return false;
+      const age = now - tsMs;
       return age >= 0 && age < 45000;
     })
   ) {
@@ -88,68 +97,137 @@ export function readRotationHistory(root) {
   }
 }
 
-export function withRotationLock(root, fn, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS } = {}) {
+function inspectLock(lockPath, maxAgeMs) {
+  const stat = fs.statSync(lockPath);
+  let raw = "";
+  try {
+    raw = fs.readFileSync(lockPath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { vanish: true };
+    throw err;
+  }
+
+  let shouldReclaim = false;
+  let reason = "";
+  try {
+    const meta = JSON.parse(raw);
+    const pid = Number(meta?.pid);
+    const sinceMs = Date.parse(meta?.since);
+    const ageMs = Number.isFinite(sinceMs) ? Date.now() - sinceMs : Date.now() - stat.mtimeMs;
+    if (!Number.isInteger(pid) || pid <= 0 || !isProcessAlive(pid)) {
+      shouldReclaim = true;
+      reason = `stale lock owner PID ${pid || "unknown"} is not alive`;
+    } else if (ageMs > maxAgeMs) {
+      shouldReclaim = true;
+      reason = `lock exceeded max age (${Math.round(ageMs / 1000)}s > ${Math.round(maxAgeMs / 1000)}s)`;
+    }
+  } catch {
+    if (Date.now() - stat.mtimeMs > maxAgeMs) {
+      shouldReclaim = true;
+      reason = "unreadable lock exceeded max age";
+    }
+  }
+
+  return {
+    vanish: false,
+    shouldReclaim,
+    reason,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    raw,
+  };
+}
+
+export function withRotationLock(root, fn, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, maxRetries = 2 } = {}) {
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, "rotate-inflight.lock");
-
+  const token = crypto.randomUUID();
   const acquire = () => fs.openSync(lock, "wx", 0o600);
+
   let fd;
-  try {
-    fd = acquire();
-  } catch (e) {
-    if (e.code !== "EEXIST") throw e;
-    let shouldReclaim = false;
-    let reason = "";
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const raw = fs.readFileSync(lock, "utf8");
-      const meta = JSON.parse(raw);
-      const pid = Number(meta?.pid);
-      const sinceMs = Date.parse(meta?.since);
-      const stat = fs.statSync(lock);
-      const ageMs = Number.isFinite(sinceMs) ? Date.now() - sinceMs : Date.now() - stat.mtimeMs;
-      if (!isProcessAlive(pid)) {
-        shouldReclaim = true;
-        reason = `stale lock owner PID ${pid || "unknown"} is not alive`;
-      } else if (ageMs > maxAgeMs) {
-        shouldReclaim = true;
-        reason = `lock exceeded max age (${Math.round(ageMs / 1000)}s > ${Math.round(maxAgeMs / 1000)}s)`;
-      }
-    } catch {
-      // Corrupt or empty lock file — reclaim if older than maxAgeMs
+      fd = acquire();
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let snap;
       try {
-        const stat = fs.statSync(lock);
-        if (Date.now() - stat.mtimeMs > maxAgeMs) {
-          shouldReclaim = true;
-          reason = "unreadable lock exceeded max age";
+        snap = inspectLock(lock, maxAgeMs);
+      } catch (statErr) {
+        if (statErr?.code === "ENOENT") continue;
+        throw statErr;
+      }
+      if (snap.vanish) continue;
+      if (!snap.shouldReclaim) {
+        throw new Error(
+          "Another Orca rotation is in progress or was interrupted; keep the old window and inspect the existing lock. No agent started."
+        );
+      }
+
+      // Guard stale-lock reclamation with a short-lived reclaim lock + inode/mtime/content re-check
+      // to prevent deleting a lock freshly acquired by another racing process.
+      const reclaimGuard = path.join(root, "rotate-inflight.reclaim.lock");
+      let rfd;
+      try {
+        rfd = fs.openSync(reclaimGuard, "wx", 0o600);
+      } catch (reclaimErr) {
+        if (reclaimErr?.code === "EEXIST") {
+          if (attempt < maxRetries) continue;
+          throw new Error(
+            "Another Orca rotation is reclaiming the lock; keep the old window and retry shortly. No agent started."
+          );
         }
-      } catch {
-        shouldReclaim = true;
-        reason = "lock vanished during inspection";
+        throw reclaimErr;
+      }
+
+      try {
+        const confirm = inspectLock(lock, maxAgeMs);
+        if (!confirm.vanish) {
+          const sameFile =
+            confirm.ino === snap.ino &&
+            confirm.mtimeMs === snap.mtimeMs &&
+            confirm.raw === snap.raw;
+          if (!sameFile) {
+            if (attempt < maxRetries) continue;
+            throw new Error(
+              "Another Orca rotation updated the lock during reclamation; no agent started."
+            );
+          }
+          console.error(`[context-baton] Reclaiming stale rotation lock (${snap.reason}).`);
+          try {
+            fs.unlinkSync(lock);
+          } catch (unlinkErr) {
+            if (unlinkErr?.code !== "ENOENT") throw unlinkErr;
+          }
+        }
+      } finally {
+        try { fs.closeSync(rfd); } catch {}
+        try { fs.unlinkSync(reclaimGuard); } catch {}
       }
     }
-    if (!shouldReclaim) {
-      throw new Error(
-        "Another Orca rotation is in progress or was interrupted; keep the old window and inspect the existing lock. No agent started."
-      );
-    }
-    console.error(`[context-baton] Reclaiming stale rotation lock (${reason}).`);
-    try {
-      fs.unlinkSync(lock);
-    } catch (unlinkErr) {
-      if (unlinkErr.code !== "ENOENT") throw unlinkErr;
-    }
-    fd = acquire();
+  }
+
+  if (fd === undefined) {
+    throw new Error(
+      "Could not acquire rotation lock after retries; keep the old window and inspect existing lock files. No agent started."
+    );
   }
 
   try {
-    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, since: new Date().toISOString() }));
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, since: new Date().toISOString(), token }));
     return fn();
   } finally {
     try {
       fs.closeSync(fd);
     } catch {}
     try {
-      fs.unlinkSync(lock);
+      // Only remove the lock if we still own it (token match).
+      const currentRaw = fs.readFileSync(lock, "utf8");
+      const current = JSON.parse(currentRaw);
+      if (current?.token === token) {
+        fs.unlinkSync(lock);
+      }
     } catch (err) {
       if (err?.code !== "ENOENT") {
         console.error(`[context-baton] Warning: failed to remove lock file: ${err.message}`);
@@ -191,15 +269,62 @@ export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_R
 export function redactSecrets(input) {
   if (typeof input !== "string" || !input) return "";
   return input
-    .replace(/\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,})\b/g, "<REDACTED_KEY>")
+    // PEM private key blocks (multiline)
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "<REDACTED_PRIVATE_KEY>"
+    )
+    // URLs with embedded credentials (e.g. https://user:pass@host, postgres://user:pass@host)
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/g, "$1<REDACTED>:<REDACTED>@")
+    // Known provider API keys & tokens
+    .replace(
+      /\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_\-]{20,})\b/g,
+      "<REDACTED_KEY>"
+    )
+    // Bare JWTs (header.payload.signature)
+    .replace(/\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b/g, "<REDACTED_JWT>")
+    // Bearer headers & tokens
     .replace(/(\bAuthorization\s*[:=]\s*Bearer\s+)[^\s"'`,;]+/gi, "$1<REDACTED>")
     .replace(/(\bBearer\s+)[A-Za-z0-9._\-]{16,}/gi, "$1<REDACTED>")
-    .replace(/(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret|cookie|set-cookie)\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<REDACTED>");
+    // Common credential key/value pairs
+    .replace(
+      /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret|cookie|set-cookie)\s*[:=]\s*["']?)[^\s"'`,;&]+/gi,
+      "$1<REDACTED>"
+    );
+}
+
+function redactDeep(value, seen = new WeakSet()) {
+  if (typeof value === "string") return redactSecrets(value);
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, seen));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = redactDeep(v, seen);
+  }
+  return out;
+}
+
+function parsePositivePid(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
 }
 
 export function verifyPidIdentity(expected, current, { maxStartDriftMs = 2000 } = {}) {
   if (!expected || !current) return { ok: false, reason: "missing_identity" };
-  if (!Number.isInteger(Number(expected.pid)) || Number(expected.pid) !== Number(current.pid)) {
+  const expPid = parsePositivePid(expected.pid);
+  const curPid = parsePositivePid(current.pid);
+  if (expPid === null || curPid === null) {
+    return { ok: false, reason: "invalid_pid" };
+  }
+  if (expPid !== curPid) {
     return { ok: false, reason: "pid_mismatch" };
   }
   const expName = String(expected.name || "").trim().toLowerCase();
@@ -251,7 +376,10 @@ export function estimateRolloverSavings({
 export function appendMetricsLog(root, entry) {
   fs.mkdirSync(root, { recursive: true });
   const fp = path.join(root, "metrics.jsonl");
-  const safe = { ts: new Date().toISOString(), ...entry };
+  const safePayload =
+    entry && typeof entry === "object" && !Array.isArray(entry) ? redactDeep(entry) : {};
+  // Immutable server-side timestamp placed AFTER spread so callers cannot spoof ts.
+  const safe = { ...safePayload, ts: new Date().toISOString() };
   fs.appendFileSync(fp, JSON.stringify(safe) + "\n", { encoding: "utf8", mode: 0o600 });
   return fp;
 }
