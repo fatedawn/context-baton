@@ -33,7 +33,6 @@ npx --yes github:fatedawn/context-baton demo
 - **主控高价配额省约 96.8%（估算模型）**：强推理模型只跑 9 轮规划与验收，输入从 `6.44M` 降到 `0.21M`。
 - **子代理自身再省约 47.6%（估算模型）**：51 轮执行加 90K 自动切窗后，从 `4.86M` 降到 `2.55M`（单模型总基线 `6.44M -> 2.88M`，**-55.2%**）。
 - **39/39 单测全过、零依赖、零 API、零 Token 消耗**：纯本地确定性 Node.js 脚本，仅需普通用户权限。
-- **Windows 实机回收实证**：回收 17 个闲置 `agy.exe` 释放 **+3.33 GB** 内存（`18 -> 1`）；清理 53 个闲置进程后提交内存 **85.4% -> 73.0%（-5.76 GiB）**。
 
 ![Token Savings by Layer](./docs/token-savings.svg)
 
@@ -59,6 +58,8 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
 ```
 
 **同时面向 [Orca](https://github.com/stablyai/orca) 与 T3 Code**（通过 `src/adapters/t3-code.mjs` 适配器接入），也可兼容任意多 Agent CLI。
+
+> **安全闲置回收 / 清理（可选，面向多窗口并行场景）：** 开启 PID 身份核验安全回收（`verifyPidIdentity` 同时校验 PID、进程名、启动时间与命令行）后，在 Windows 多窗口并行实测示例里回收了 **17 个闲置 `agy.exe`**（`18 -> 1`，释放 **+3.33 GB** 内存），并清理 **53 个闲置进程**（提交内存 **85.4% -> 73.0%**，`-5.76 GiB`）。单会话用户通常不会累积闲置 worker。
 
 ## CLI 命令（`context-baton`）
 
@@ -92,8 +93,8 @@ if (check.safeToRollover) {
 | 指标 | 结果 | 来源 |
 |---|---|---|
 | 单元、CLI 与安全测试（含 T3 Code 适配器） | **39 / 39 通过**，0 失败 | `node --test` |
-| 闲置 `agy.exe` 回收 | `18 -> 1`，释放 **+3.33 GB** 内存 | Windows 实测 |
-| 全面闲置清理 | 停掉 **53** 个，提交内存 **85.4% -> 73.0%（-5.76 GiB）** | Windows 实测 |
+| 闲置 `agy.exe` 回收（多窗口并行） | `18 -> 1`，释放 **+3.33 GB** 内存 | Windows 实测（PID 核验安全回收） |
+| 全面闲置清理（多窗口并行） | 停掉 **53** 个，提交内存 **85.4% -> 73.0%（-5.76 GiB）** | Windows 实测（PID 核验安全回收） |
 | 60 轮单窗口 vs. 90K 切窗 | `6.44M -> 2.88M`（**-55.2%**） | `node scripts/bench-model.mjs` |
 
 ```bash

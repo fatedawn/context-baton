@@ -33,7 +33,6 @@ npx --yes github:fatedawn/context-baton demo
 - **Coordinator quota saved (~96.8%, modeled)**: keeping a top reasoning model on 9 planning/review turns cuts input from `6.44M` to `0.21M` tokens vs. one 60-turn window.
 - **Worker tokens saved (~47.6%, modeled)**: 90K auto-rollover cuts 51 execution turns from `4.86M` to `2.55M` tokens (`-55.2%` overall single-model baseline `6.44M -> 2.88M`).
 - **39/39 tests passing, 0 dependencies, 0 API keys, 0 LLM tokens** (`npm run check && node --test`).
-- **Verified real Windows recovery**: reaping 17 stale `agy.exe` PIDs freed **+3.33 GB** RAM (`18 -> 1`); cleaning 53 idle processes dropped commit charge **85.4% -> 73.0% (-5.76 GiB)**.
 
 ![Token Savings by Layer](./docs/token-savings.svg)
 
@@ -59,6 +58,8 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
 ```
 
 **Built for [Orca](https://github.com/stablyai/orca)** and **T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
+
+> **Safe Idle Reap / Cleanup (optional, multi-window parallel runs):** After enabling PID-verified safe reaping (`verifyPidIdentity` checks PID, process name, start time, and command line), an example heavy Windows parallel-run cleanup reaped **17 stale `agy.exe` PIDs** (`18 -> 1`, **+3.33 GB** free RAM) and stopped **53 idle processes** (commit charge **85.4% -> 73.0%**, `-5.76 GiB`). Single-session users do not typically hit accumulated stale workers.
 
 ### CLI Commands (`context-baton`)
 
@@ -94,8 +95,8 @@ if (check.safeToRollover) {
 | Metric | Result | Source |
 |---|---|---|
 | Unit, CLI & security tests (incl. T3 Code adapter) | **39 / 39 passed**, 0 failed | `node --test` |
-| Stale `agy.exe` reap (Windows) | `18 -> 1`, **+3.33 GB** free RAM | Real run |
-| Full idle cleanup (Windows) | **53** stopped, commit **85.4% -> 73.0%** (`-5.76 GiB`) | Real run |
+| Stale `agy.exe` reap (multi-window parallel runs, Windows) | `18 -> 1`, **+3.33 GB** free RAM | Real run (PID-verified safe reap) |
+| Full idle cleanup (multi-window parallel runs, Windows) | **53** stopped, commit **85.4% -> 73.0%** (`-5.76 GiB`) | Real run (PID-verified safe reap) |
 | 60-turn single vs. 90K rollover | `6.44M -> 2.88M` (**-55.2%**) | `node scripts/bench-model.mjs` |
 
 ```bash
