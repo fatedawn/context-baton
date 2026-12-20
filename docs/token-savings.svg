@@ -1,15 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 246" width="760" height="246" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
-<rect width="760" height="246" rx="12" fill="#0f172a"/>
-<text x="30" y="36" fill="#f8fafc" font-size="16" font-weight="700">60-Turn Engineering Session: Modeled Cumulative Input Tokens</text>
-<text x="30" y="56" fill="#94a3b8" font-size="11.5">Reproducible analytical model (node scripts/bench-model.mjs) · Base 12K, +3.2K/turn, 90K rollover, 3K handoff</text>
-<text x="30" y="102" fill="#e2e8f0" font-size="13" font-weight="600">Single Window (baseline)</text>
-<rect x="225" y="84" width="395" height="28" rx="6" fill="#ef4444"/>
-<text x="630" y="103" fill="#fca5a5" font-size="13" font-weight="700">6.44M tok</text>
-<text x="30" y="150" fill="#e2e8f0" font-size="13" font-weight="600">context-baton (90K)</text>
-<rect x="225" y="132" width="177" height="28" rx="6" fill="#38bdf8"/>
-<text x="412" y="151" fill="#7dd3fc" font-size="13" font-weight="700">2.88M tok (-55.2%)</text>
-<text x="30" y="198" fill="#e2e8f0" font-size="13" font-weight="600">90K + 15/85 Tiering*</text>
-<rect x="225" y="180" width="57" height="28" rx="6" fill="#10b981"/>
-<text x="292" y="199" fill="#6ee7b7" font-size="13" font-weight="700">~0.92M eq. (-~84%)*</text>
-<text x="30" y="232" fill="#64748b" font-size="10.5">*Illustrative cost-equivalent weight (15% coordinator + 85% worker at 0.2x unit cost). Not live billing data.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 330" width="820" height="330" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+<rect width="820" height="330" rx="14" fill="#0f172a"/>
+<text x="32" y="38" fill="#f8fafc" font-size="18" font-weight="700">context-baton: Modeled Token Savings by Layer (60-Turn Campaign)</text>
+<text x="32" y="60" fill="#94a3b8" font-size="12">Reproducible analytical model (node scripts/bench-model.mjs) · Base 12K, +3.2K/turn, 90K rollover, 3K 6-section handoff</text>
+<text x="32" y="96" fill="#cbd5e1" font-size="12" font-weight="700">TOTAL INPUT TOKENS (ALL TURNS ON ONE MODEL)</text>
+<text x="32" y="128" fill="#e2e8f0" font-size="13">Single Window (200K cap)</text>
+<rect x="255" y="110" width="430" height="26" rx="6" fill="#ef4444"/>
+<text x="695" y="128" fill="#fca5a5" font-size="13" font-weight="700">6.44M</text>
+<text x="32" y="164" fill="#e2e8f0" font-size="13">90K Auto-Rollover (2x)</text>
+<rect x="255" y="146" width="193" height="26" rx="6" fill="#38bdf8"/>
+<text x="458" y="164" fill="#7dd3fc" font-size="13" font-weight="700">2.88M (-55.2%)</text>
+<line x1="32" y1="194" x2="788" y2="194" stroke="#334155" stroke-width="1"/>
+<text x="32" y="218" fill="#cbd5e1" font-size="12" font-weight="700">PER-TIER SAVINGS (COORDINATOR + WORKER SPLIT)</text>
+<text x="32" y="248" fill="#e2e8f0" font-size="13">Coordinator (9/60 turns)</text>
+<rect x="255" y="230" width="14" height="24" rx="5" fill="#10b981"/>
+<text x="279" y="247" fill="#6ee7b7" font-size="13" font-weight="700">0.21M vs 6.44M (-96.8% top-tier quota)</text>
+<text x="32" y="284" fill="#e2e8f0" font-size="13">Workers (51/60 turns, no roll)</text>
+<rect x="255" y="266" width="324" height="24" rx="5" fill="#f59e0b"/>
+<text x="589" y="283" fill="#fde68a" font-size="13" font-weight="700">4.86M</text>
+<text x="32" y="314" fill="#e2e8f0" font-size="13">Workers (51/60 turns, 90K roll)</text>
+<rect x="255" y="296" width="170" height="24" rx="5" fill="#22c55e"/>
+<text x="435" y="313" fill="#86efac" font-size="13" font-weight="700">2.55M (-47.6% worker tokens)</text>
 </svg>
