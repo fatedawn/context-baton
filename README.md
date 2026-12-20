@@ -35,7 +35,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-Independent standalone toolkit with **zero third-party runtime dependencies** and no copied upstream code. Works natively with [Orca](https://github.com/stablyai/orca) (see [#74696](https://github.com/stablyai/orca/issues/74696)) or any multi-agent CLI.
+Independent standalone toolkit with **zero third-party runtime dependencies** and no copied upstream code. **Built for [Orca](https://github.com/stablyai/orca)** (upstream host; see enhancement proposal [#74696](https://github.com/stablyai/orca/issues/74696)) and compatible with any multi-agent CLI.
 
 <a id="empirical-verification"></a>
 
@@ -69,7 +69,7 @@ Licensed under [MIT](./LICENSE). Full setup, permissions & FAQ in [SETUP.md](./S
 
 ## 定位与设计
 
-完全独立的原创工具集，**无任何第三方依赖或外部代码复用**，仅按自己的工程实践实现终端状态门禁、零 Token Git 快照、落盘脱敏、6 段交接校验与 PID 身份核验，可搭配 Orca（相关提案 [#74696](https://github.com/stablyai/orca/issues/74696)）或任意多 Agent CLI 使用。
+完全独立的原创工具集，**无任何第三方依赖或外部代码复用**，仅按自己的工程实践实现终端状态门禁、零 Token Git 快照、落盘脱敏、6 段交接校验与 PID 身份核验，**面向 [Orca](https://github.com/stablyai/orca) 打造**（生态宿主项目，相关提案 [#74696](https://github.com/stablyai/orca/issues/74696)），也可兼容任意多 Agent CLI。
 
 ## 实证与快速开始
 
