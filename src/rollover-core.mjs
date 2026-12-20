@@ -50,3 +50,15 @@ export function evaluateRollover({
     rotationGuard,
   };
 }
+
+
+import { execFileSync } from "node:child_process";
+export function collectGitSnapshot(cwd = process.cwd()) {
+  const g = (a) => { try { return execFileSync("git", a, { cwd, encoding: "utf8", timeout: 5000 }).trim(); } catch { return ""; } };
+  const branch = g(["rev-parse", "--abbrev-ref", "HEAD"]) || "unknown";
+  const head = g(["rev-parse", "--short", "HEAD"]) || "unknown";
+  const statusShort = g(["status", "-s"]);
+  const diffStat = g(["diff", "--stat"]);
+  return { branch, head, dirtyCount: statusShort ? statusShort.split(/\r?\n/).filter(Boolean).length : 0, statusShort, diffStat,
+    markdown: [`Branch: \`${branch}\` @ \`${head}\``, statusShort ? `Uncommitted:\n${statusShort}` : "Clean.", diffStat].filter(Boolean).join("\n\n") };
+}
