@@ -16,6 +16,7 @@
     "context-baton": "./bin/context-baton.mjs"
   },
   "files": [
+    ".codex/hooks.json",
     "HOST_CONTRACT.md",
     "bin/",
     "src/",
@@ -37,11 +38,12 @@
     "./guard": "./src/handoff-guard.mjs",
     "./watch": "./src/watch.mjs",
     "./trusted-core": "./src/trusted-core.mjs",
+    "./session-start-hook": "./src/session-start-hook.mjs",
     "./adapters/t3-code": "./src/adapters/t3-code.mjs"
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check bin/context-baton.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs"
+    "check": "node --check bin/context-baton.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/session-start-hook.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs && node --check scripts/session-start-hook.mjs"
   },
   "keywords": [
     "agent-orchestration",

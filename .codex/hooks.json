@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/session-start-hook.mjs",
+            "timeout": 10,
+            "statusMessage": "Loading context-baton handoff state"
+          }
+        ]
+      }
+    ]
+  }
+}
