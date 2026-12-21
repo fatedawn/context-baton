@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-21
+
+### Fixed
+- Ownership changes use a recovery journal and commit when the session registry is atomically replaced. A failed acknowledgement keeps the old owner and can be retried.
+- Rollback restores prior content at a fresh generation, invalidating stale writes and acknowledgements. Confirmed PRD updates refresh the recovery checkpoint under the new hash.
+- Verification requires a single active session matching the owner and current baton. The entire visible Markdown body must match the validated data, allowing LF or CRLF line endings.
+
+### Security
+- Detect short credentials using the `Bearer` scheme and scan serialized state before writing, including temporary files, recovery data and archive records.
+- Protect archived batons and session tombstones with read-only file permissions.
+
 ## [1.0.2] - 2026-12-19
 
 ### Added

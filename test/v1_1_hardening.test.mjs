@@ -368,10 +368,15 @@ test("v1.1 (7) 20-round continuous relay stress test retains constraints, PRD ha
     );
     if (round % 5 === 0) {
       const currentPath = path.join(dir, "CURRENT.md");
-      const prevContent = fs.readFileSync(path.join(dir, "PREV.md"), "utf8");
+      const checkpoint = previous;
       fs.writeFileSync(currentPath, "corrupted\n", "utf8");
-      rollbackFromPrev({ repoRoot: root });
-      assert.equal(fs.readFileSync(currentPath, "utf8"), prevContent);
+      const restored = rollbackFromPrev({ repoRoot: root });
+      assert.equal(restored.owner.generation, owner.generation + 1);
+      assert.equal(restored.owner.active_session_id, owner.active_session_id);
+      owner = restored.owner;
+      previous = loadAndVerifyBaton({ repoRoot: root }).baton;
+      assert.deepEqual(previous.sections, checkpoint.sections);
+      assert.equal(previous.generation, owner.generation);
       rollbackCheckpoints.push(round);
     }
   }

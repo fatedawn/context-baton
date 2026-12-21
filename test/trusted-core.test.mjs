@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as trustedCore from "../src/trusted-core.mjs";
 import {
@@ -79,6 +79,10 @@ test("Fault 1: half-written / corrupted CURRENT.md recovers cleanly via PREV.md 
     });
     assert.equal(gen2.baton.generation, 2);
 
+    const { pending } = prepareHandoff({
+      repoRoot: dir, expectedGeneration: 2, fromBinding: init.owner.binding,
+      toSessionId: "next", sections: validSections(),
+    });
     // Simulate power-loss / half-written crash corrupting CURRENT.md mid-write.
     const currentPath = path.join(dir, ".context-baton", "CURRENT.md");
     fs.writeFileSync(currentPath, "---\n{\"schema_version\":\"1.1\",\"broken\":", "utf8");
@@ -94,12 +98,21 @@ test("Fault 1: half-written / corrupted CURRENT.md recovers cleanly via PREV.md 
     const rolled = rollbackFromPrev({ repoRoot: dir });
     assert.equal(rolled.ok, true);
     assert.equal(rolled.restored, true);
-    assert.equal(rolled.baton.generation, 1);
+    assert.equal(rolled.baton.generation, 3);
     assert.equal(rolled.baton.sections.next_step, "Step 1 complete");
 
     const verifiedAfterRollback = loadAndVerifyBaton({ repoRoot: dir });
     assert.equal(verifiedAfterRollback.ok, true);
-    assert.equal(verifiedAfterRollback.baton.generation, 1);
+    assert.equal(verifiedAfterRollback.baton.generation, 3);
+    for (const expectedGeneration of [1, 2]) {
+      assert.throws(() => writeCurrentBaton({
+        repoRoot: dir, expectedGeneration, binding: init.owner.binding, sections: validSections(),
+      }), { code: ERROR_CODES.GENERATION_CONFLICT });
+    }
+    assert.throws(() => ackHandoff({
+      repoRoot: dir, generation: pending.generation, batonId: pending.baton_id,
+      prdHash: pending.prd_hash, toBinding: pending.binding,
+    }), { code: ERROR_CODES.GENERATION_CONFLICT });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -270,17 +283,23 @@ test("Fault 4: 1-byte tamper in PRD.md triggers immediate PRD_HASH_MISMATCH unti
     assert.equal(confirmed.owner.prd_version, "1.1.0");
     assert.equal(confirmed.baton.generation, 2);
     assert.equal(loadAndVerifyBaton({ repoRoot: dir }).ok, true);
+    fs.writeFileSync(init.paths.current, "torn");
+    const restored = rollbackFromPrev({ repoRoot: dir });
+    assert.equal(restored.owner.generation, 3);
+    assert.deepEqual(loadAndVerifyBaton({ repoRoot: dir }).baton.prd, confirmed.baton.prd);
+    fs.appendFileSync(prdPath, "!");
+    assert.throws(() => rollbackFromPrev({ repoRoot: dir }), { code: ERROR_CODES.PRD_HASH_MISMATCH });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("Fault 5: injected API keys, Bearer tokens, connection strings, JWTs, PEMs, emails & private IPs are scrubbed or blocked before persistence", () => {
+test("Fault 5: injected credentials, connection strings, JWTs, PEMs, emails & private IPs are scrubbed or blocked before persistence", () => {
   const { dir } = makeTempGitRepo();
   try {
     // Build synthetic patterns dynamically so static PII scans stay 0-hit on source files.
     const fakeSk = ["sk", "SYNTH00000000000000000000"].join("-");
-    const fakeBearer = ["Authorization: Bearer", "SYNTHBEARERTOKEN0000000000"].join(" ");
+    const fakeBearer = ["Authorization:", "Bearer", "SYNTHBEARERTOKEN0000000000"].join(" ");
     const fakeConn = [
       ["postgres://dbadmin", "S3cretPass99"].join(":"),
       "db.example.invalid:5432/prod",
@@ -478,6 +497,9 @@ test("Fault 6: missing or mismatched ack leaves old session active; valid ack ma
     );
     assert.equal(archiveRecord.readonly, true);
     assert.equal(archiveRecord.state, "superseded");
+    for (const rel of [acked.archive.session, acked.archive.baton]) {
+      assert.equal(fs.statSync(path.join(dir, ".context-baton", rel)).mode & 0o222, 0);
+    }
 
     // Superseded session cannot overwrite CURRENT.md afterwards.
     assert.throws(
@@ -588,6 +610,181 @@ test("Fault 7: schema violations and unbacked claims in verified section are rej
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function publicationFixture(t) {
+  const { dir } = makeTempGitRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { owner, paths, baton } = initTrustedState({
+    repoRoot: dir, sessionId: "source", batonId: "initial",
+    prdContent: "Original requirements", sections: validSections(),
+  });
+  const state = path.dirname(paths.current);
+  const stage = () => prepareHandoff({
+    repoRoot: dir, fromBinding: owner.binding, expectedGeneration: owner.generation,
+    toSessionId: "destination", newBatonId: "next", sections: validSections("Next step"),
+  }).pending;
+  const ackArgs = (pending) => ({
+    repoRoot: dir, batonId: pending.baton_id, generation: pending.generation,
+    prdHash: pending.prd_hash, toBinding: pending.binding,
+  });
+  const verify = () => loadAndVerifyBaton({ repoRoot: dir });
+  return { dir, state, owner, paths, baton, stage, ackArgs, verify };
+}
+
+test("Failed publication preserves every old file and allows the same ack to retry", (t) => {
+  const { state, paths, stage, ackArgs, verify } = publicationFixture(t);
+  const args = ackArgs(stage());
+  const files = [...Object.values(paths), path.join(state, "pending-handoff.json"), path.join(state, "PENDING.md")];
+  const snapshot = () => files.map((file) => fs.readFileSync(file));
+  const before = snapshot();
+  const rename = fs.renameSync;
+  for (const target of [paths.prev, paths.current, paths.owner, paths.sessions]) {
+    const mock = t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === target) throw Object.assign(new Error("Injected I/O failure"), { code: "EIO" });
+      return rename(from, to);
+    });
+    try {
+      assert.throws(() => ackHandoff(args), { code: "EIO" });
+    } finally {
+      mock.mock.restore();
+    }
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(fs.readdirSync(path.join(state, "archive")), []);
+    assert.equal(verify().owner.active_session_id, "source");
+  }
+  assert.equal(ackHandoff(args).owner.active_session_id, "destination");
+});
+
+test("A process exit on either side of the registry rename recovers a single owner", (t) => {
+  const { dir, state, stage, ackArgs, verify } = publicationFixture(t);
+  const args = ackArgs(stage());
+  const child = `
+    import fs from "node:fs";
+    import path from "node:path";
+    import { ackHandoff } from "./src/trusted-core.mjs";
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (path.basename(to) === process.argv[1]) process.exit(77);
+    };
+    ackHandoff(JSON.parse(process.argv[2]));
+  `;
+  for (const [at, expected] of [["owner.lock", "source"], ["sessions.json", "destination"]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", child, at, JSON.stringify(args)],
+      { cwd: path.resolve(__dirname, ".."), encoding: "utf8" });
+    assert.equal(result.status, 77, result.stderr);
+    assert.equal(verify().owner.active_session_id, expected);
+    const status = getTrustedStatus(dir);
+    assert.equal(status.pending === null, expected === "destination");
+    assert.deepEqual(status.sessions.filter((s) => s.state === "active").map((s) => s.session_id), [expected]);
+    assert.equal(fs.readdirSync(path.join(state, "archive")).length, expected === "source" ? 0 : 2);
+  }
+});
+
+test("Verification and mutations reject pending current or a contradictory registry", (t) => {
+  const { paths, baton, verify, stage } = publicationFixture(t);
+  const current = fs.readFileSync(paths.current);
+  fs.writeFileSync(paths.current, trustedCore.serializeBatonMarkdown({ ...baton, state: "pending" }));
+  assert.throws(verify, { code: ERROR_CODES.CORRUPT_STATE });
+  assert.throws(stage, { code: ERROR_CODES.CORRUPT_STATE });
+  fs.writeFileSync(paths.current, current);
+  const doc = JSON.parse(fs.readFileSync(paths.sessions));
+  const rec = doc.sessions.source;
+  for (const sessions of [
+    {}, { source: null }, { source: { ...rec, state: "superseded" } },
+    { source: rec, second: { ...rec, session_id: "second" } },
+    { source: { ...rec, generation: 7 } }, { source: { ...rec, baton_id: "other" } },
+    { source: { ...rec, binding: { ...rec.binding, branch: "other" } } },
+  ]) {
+    fs.writeFileSync(paths.sessions, JSON.stringify({ ...doc, sessions }));
+    assert.throws(verify, TrustedCoreError);
+    assert.throws(stage, TrustedCoreError);
+    assert.deepEqual(fs.readFileSync(paths.current), current);
+  }
+});
+
+test("Only line-ending changes are accepted in the rendered Markdown body", (t) => {
+  const { paths, verify } = publicationFixture(t);
+  const text = fs.readFileSync(paths.current, "utf8");
+  fs.writeFileSync(paths.current, text.replaceAll("\n", "\r\n"));
+  assert.equal(verify().ok, true);
+  for (const edit of [text.replace("## 2. Verified Facts", "## 2. Verified Facts\n- Unsupported"),
+    text.trimEnd(), text + "extra\n", text.replace("## 4.", "## 3.")]) {
+    fs.writeFileSync(paths.current, edit);
+    assert.throws(verify, { code: ERROR_CODES.CORRUPT_STATE });
+  }
+});
+
+test("A failed PRD publication preserves the old hash, owner and recovery snapshot", (t) => {
+  const { dir, paths, owner, verify } = publicationFixture(t);
+  const update = {
+    repoRoot: dir, binding: owner.binding, expectedGeneration: owner.generation,
+    newContent: "Confirmed changes", newVersion: "2", changelogEntry: "Revised requirements",
+    confirmVersionBump: true,
+  };
+  const snapshot = () => Object.values(paths).map((file) => fs.readFileSync(file));
+  const before = snapshot();
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === paths.sessions) throw Object.assign(new Error("Registry unavailable"), { code: "EIO" });
+    return rename(from, to);
+  });
+  try {
+    assert.throws(() => updatePrd(update), { code: "EIO" });
+  } finally {
+    mock.mock.restore();
+  }
+  assert.deepEqual(snapshot(), before);
+  assert.equal(verify().owner.prd_hash, owner.prd_hash);
+  assert.notEqual(updatePrd(update).owner.prd_hash, owner.prd_hash);
+});
+
+test("Verification rejects contradictory tombstones after a handoff", (t) => {
+  const { paths, stage, ackArgs, verify } = publicationFixture(t);
+  ackHandoff(ackArgs(stage()));
+  const doc = JSON.parse(fs.readFileSync(paths.sessions));
+  const old = doc.sessions.source;
+  for (const corrupt of [
+    { ...old, state: "active" },
+    { ...old, superseded_by: { ...old.superseded_by, session_id: "missing" } },
+    { ...old, archive_path: null },
+    { ...old, binding: { ...old.binding, session_id: "different" } },
+  ]) {
+    doc.sessions.source = corrupt;
+    fs.writeFileSync(paths.sessions, JSON.stringify(doc));
+    assert.throws(verify, TrustedCoreError);
+  }
+});
+
+test("Block short credentials and refuse to copy sensitive old bytes into backups or archives", (t) => {
+  const { dir, state, owner, paths, baton, stage, ackArgs } = publicationFixture(t);
+  const write = (step) => writeCurrentBaton({
+    repoRoot: dir, expectedGeneration: 1, binding: owner.binding,
+    sections: validSections(step), secretPolicy: "block",
+  });
+  const args = ackArgs(stage());
+  const prev = fs.readFileSync(paths.prev);
+  const mail = ["fixture", "example.invalid"].join("@");
+  const short = ["Bearer", "abc123xyz"].join(" ");
+  const observed = [];
+  const writeFile = fs.writeFileSync;
+  const spy = t.mock.method(fs, "writeFileSync", (file, data, options) => {
+    if (typeof file === "string" && file.startsWith(state)) observed.push(String(data));
+    return writeFile(file, data, options);
+  });
+  try {
+    assert.throws(() => write(short), { code: ERROR_CODES.SECRET_DETECTED });
+    // Keep the two representations consistent so the redaction gate itself must reject this.
+    writeFile(paths.current, trustedCore.serializeBatonMarkdown({ ...baton, sections: validSections(mail) }));
+    assert.throws(() => write("clean"), { code: ERROR_CODES.SECRET_DETECTED });
+    assert.throws(() => ackHandoff(args), { code: ERROR_CODES.SECRET_DETECTED });
+  } finally {
+    spy.mock.restore();
+  }
+  assert.ok(observed.every((data) => !data.includes(mail) && !data.includes(short)));
+  assert.deepEqual(fs.readFileSync(paths.prev), prev);
+  assert.deepEqual(fs.readdirSync(path.join(state, "archive")), []);
 });
 
 test("CLI baton subcommands run init -> verify -> prepare -> ack deterministically", () => {

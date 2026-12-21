@@ -279,7 +279,7 @@ const SCAN_PATTERNS = Object.freeze([
   },
   {
     category: "bearer_token",
-    re: /(\b(?:Authorization\s*[:=]\s*Bearer\s+|Bearer\s+(?=[A-Za-z0-9._~+\/=-]{12,})))(?!<REDACTED)[A-Za-z0-9._~+\/=-]+/gi,
+    re: /(\b(?:Authorization\s*[:=]\s*)?Bearer\s+)(?!<REDACTED)[A-Za-z0-9._~+\/=-]+/gi,
   },
   {
     category: "credential_kv",
@@ -803,7 +803,7 @@ export function validateBatonSchema(baton) {
     });
   }
 
-  if (!Number.isInteger(baton.generation) || baton.generation < 1) {
+  if (!Number.isSafeInteger(baton.generation) || baton.generation < 1) {
     throw new TrustedCoreError(
       ERROR_CODES.SCHEMA_INVALID,
       "generation must be a positive integer.",
@@ -932,8 +932,10 @@ export function validateBatonSchema(baton) {
 
 export function serializeBatonMarkdown(baton) {
   const valid = validateBatonSchema(baton);
-  const frontmatter = JSON.stringify(valid, null, 2);
+  return ["---", JSON.stringify(valid, null, 2), "---", renderBody(valid)].join("\n");
+}
 
+function renderBody(valid) {
   const constraintsBody = valid.sections.hard_constraints.map((c) => `- ${c}`).join("\n");
   const verifiedBody =
     valid.sections.verified.length > 0
@@ -952,9 +954,6 @@ export function serializeBatonMarkdown(baton) {
       : "- None recorded.";
 
   return [
-    "---",
-    frontmatter,
-    "---",
     "",
     `# Context Baton: ${valid.baton_id} (gen ${valid.generation})`,
     "",
@@ -997,18 +996,11 @@ export function parseAndValidateBatonMarkdown(rawText) {
     );
   }
 
-  const body = match[2];
-  for (const heading of REQUIRED_MARKDOWN_HEADINGS) {
-    if (!body.includes(heading)) {
-      throw new TrustedCoreError(
-        ERROR_CODES.CORRUPT_STATE,
-        `Baton markdown missing required section heading: ${heading}`,
-        { missingHeading: heading }
-      );
-    }
+  const baton = validateBatonSchema(parsed);
+  if (match[2] !== renderBody(baton).replace(/\r\n/g, "\n")) {
+    throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Markdown body diverged from the validated baton.");
   }
-
-  return validateBatonSchema(parsed);
+  return baton;
 }
 
 function rejectLink(file) {
@@ -1041,6 +1033,7 @@ function getStatePaths(repoRoot, { scope = null } = {}) {
     prdPath: path.join(dir, "PRD.md"),
     ownerPath: path.join(dir, "owner.lock"),
     sessionsPath: path.join(dir, "sessions.json"),
+    journalPath: path.join(dir, ".owner-transaction.json"),
     transcriptPath: path.join(dir, "TRANSCRIPT.jsonl"),
     decisionsPath: path.join(dir, "DECISIONS.md"),
     pendingJsonPath: path.join(dir, "pending-handoff.json"),
@@ -1098,7 +1091,8 @@ function renameAtomicWithRetry(tmpPath, outPath) {
   }
 }
 
-function writeFileAtomicValidated(outPath, content, validateFn = null) {
+function writeFileAtomicValidated(paths, outPath, content, validateFn = null) {
+  assertFinalSerializedClean(content, paths);
   if (typeof content !== "string" || content.length === 0) {
     throw new TrustedCoreError(ERROR_CODES.SCHEMA_INVALID, "Refusing to write empty content.");
   }
@@ -1109,7 +1103,7 @@ function writeFileAtomicValidated(outPath, content, validateFn = null) {
     `.${path.basename(outPath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
   );
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
     const onDisk = fs.readFileSync(tmpPath, "utf8");
     if (onDisk !== content || onDisk.length === 0) {
       throw new TrustedCoreError(
@@ -1130,11 +1124,14 @@ function writeFileAtomicValidated(outPath, content, validateFn = null) {
   return outPath;
 }
 
-function writeImmutableArchiveFile(archivePath, content) {
+function writeImmutableArchiveFile(paths, archivePath, content) {
+  assertFinalSerializedClean(content, paths);
   fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-  // Exclusive create ("wx") guarantees archive records are append-only and never overwritten.
-  fs.writeFileSync(archivePath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
-  return archivePath;
+  fs.writeFileSync(archivePath, content, { encoding: "utf8", flag: "wx", mode: 0o400, flush: true });
+  fs.chmodSync(archivePath, 0o400);
+  if (fs.statSync(archivePath).mode & 0o222) {
+    throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Failed to protect the archive.");
+  }
 }
 
 function readJsonStrict(filePath, missingCode = ERROR_CODES.STATE_NOT_INITIALIZED) {
@@ -1204,14 +1201,8 @@ function compactSnapshots(paths, doc, keep) {
  * Code-level invariant: sessions may NEVER be physically deleted from sessions.json,
  * and a `superseded` session tombstone may NEVER revert to `active` or lose its archive record.
  */
-function writeSessionsRegistry(paths, nextDoc) {
-  const nextSessions = nextDoc?.sessions;
-  if (!nextSessions || typeof nextSessions !== "object" || Array.isArray(nextSessions)) {
-    throw new TrustedCoreError(
-      ERROR_CODES.SCHEMA_INVALID,
-      "Invalid sessions registry payload."
-    );
-  }
+function validateSessionTransition(paths, nextDoc) {
+  const nextSessions = nextDoc.sessions;
   if (fs.existsSync(paths.sessionsPath)) {
     const prevDoc = readJsonStrict(paths.sessionsPath);
     const prevSessions = prevDoc?.sessions || {};
@@ -1235,31 +1226,187 @@ function writeSessionsRegistry(paths, nextDoc) {
       }
     }
   }
-  for (const [id, rec] of Object.entries(nextSessions)) {
-    if (rec.state === "superseded") {
-      if (rec.readonly && rec.superseded_by?.session_id && SHA256_HEX_RE.test(rec.snapshot_sha256)) continue;
-      if (!rec.superseded_by?.session_id || !rec.archive_path) {
-        throw new TrustedCoreError(
-          ERROR_CODES.SCHEMA_INVALID,
-          `Superseded session "${id}" requires superseded_by pointer and archive_path.`,
-          { session_id: id }
-        );
-      }
-      const archiveAbs = archiveFile(paths, rec.archive_path, "session");
-      if (!fs.existsSync(archiveAbs)) {
-        throw new TrustedCoreError(
-          ERROR_CODES.CORRUPT_STATE,
-          `Superseded session "${id}" archive tombstone is missing on disk.`,
-          { session_id: id, archive_path: rec.archive_path }
-        );
-      }
+}
+
+function validateRegistry(owner, doc) {
+  const sessions = doc?.sessions;
+  if (doc?.schema_version !== TRUSTED_SCHEMA_VERSION || !sessions ||
+      typeof sessions !== "object" || Array.isArray(sessions)) {
+    throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Invalid session registry.");
+  }
+  const active = sessions[owner.active_session_id];
+  if (active?.state !== "active" || active.baton_id !== owner.active_baton_id ||
+      active.generation !== owner.generation || active.superseded_by !== null ||
+      active.superseded_at !== null || active.archive_path !== null || active.readonly === true) {
+    throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Active session diverged from owner.lock.");
+  }
+  verifyFingerprint(owner.binding, active.binding);
+  assertNoUnknownKeys(active.binding, ALLOWED_BINDING_KEYS, "active session binding");
+  const successors = new Set();
+  for (const [id, record] of Object.entries(sessions)) {
+    if (!id.trim() || record?.session_id !== id || !Number.isSafeInteger(record.generation) || record.generation < 1 ||
+        typeof record.baton_id !== "string" || !record.baton_id.trim()) {
+      throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Invalid session record.");
+    }
+    if (id === owner.active_session_id) continue;
+    const pointer = record.superseded_by;
+    const successor = sessions[pointer?.session_id];
+    if (record.state !== "superseded" || !pointer || !successor || successors.has(pointer.session_id) ||
+        pointer.session_id !== successor.session_id || !Number.isFinite(Date.parse(record.superseded_at)) ||
+        pointer.baton_id !== successor.baton_id || !Number.isSafeInteger(pointer.generation) ||
+        pointer.generation !== record.generation + 1 || pointer.generation > successor.generation ||
+        !(record.archive_path || (record.readonly === true && SHA256_HEX_RE.test(record.snapshot_sha256)))) {
+      throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Expected a single active owner and linked tombstones.");
+    }
+    successors.add(pointer.session_id);
+  }
+}
+
+function readOwnership(paths) {
+  const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
+  const sessionsDoc = readJsonStrict(paths.sessionsPath, ERROR_CODES.CORRUPT_STATE);
+  validateRegistry(owner, sessionsDoc);
+  for (const rec of Object.values(sessionsDoc.sessions)) {
+    if (!rec.archive_path) continue;
+    const file = archiveFile(paths, rec.archive_path, "session");
+    const archive = readJsonStrict(file, ERROR_CODES.CORRUPT_STATE);
+    if (archive?.readonly !== true || archive.state !== "superseded" ||
+        archive.session_id !== rec.session_id || archive.baton_id !== rec.baton_id ||
+        archive.generation !== rec.generation || archive.superseded_at !== rec.superseded_at ||
+        ["session_id", "baton_id", "generation"].some((key) => archive.superseded_by?.[key] !== rec.superseded_by[key]) ||
+        !fs.existsSync(archiveFile(paths, archive.archived_baton_path, "baton"))) {
+      throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Session registry diverged from its archive.");
+    }
+    verifyFingerprint(archive.binding, rec.binding);
+  }
+  return { owner, sessionsDoc };
+}
+
+// The registry rename commits ownership. Until then the journal holds the
+// preimages needed to undo the other renames. A crash after the commit only
+// leaves cleanup work. Readers and writers recover under the same scope lock.
+function withStateLock(paths, fn) {
+  return withRotationLock(paths.lockDir, () => {
+    paths.allowlist = readRedactionAllowlist(paths.repoRoot, { scope: paths.scope }).rules;
+    if (fs.existsSync(paths.journalPath)) recoverPublication(paths);
+    return fn();
+  });
+}
+
+function digestFile(file) {
+  return fs.existsSync(file) ? computeSha256(fs.readFileSync(file)) : null;
+}
+
+function removeSnapshot(file) {
+  if (!fs.existsSync(file)) return;
+  try {
+    fs.unlinkSync(file);
+  } catch (err) {
+    if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(err.code)) throw err;
+    fs.chmodSync(file, 0o600);
+    try {
+      fs.unlinkSync(file);
+    } catch (failure) {
+      fs.chmodSync(file, 0o400);
+      throw failure;
     }
   }
-  writeFileAtomicValidated(paths.sessionsPath, JSON.stringify(nextDoc, null, 2) + "\n");
+}
+
+const OWNER_FILES = ["prdPath", "prevPath", "currentPath", "ownerPath"];
+
+function recoverPublication(paths) {
+  const journal = readJsonStrict(paths.journalPath, ERROR_CODES.CORRUPT_STATE);
+  const tx = journal?.transaction;
+  const registry = digestFile(paths.sessionsPath);
+  if (!tx || journal.sha256 !== computeSha256(JSON.stringify(tx)) ||
+      !SHA256_HEX_RE.test(tx.commit) || tx.commit === tx.base ||
+      (registry !== tx.commit && registry !== tx.base) ||
+      !Array.isArray(tx.files) || !Array.isArray(tx.created) || !Array.isArray(tx.retired)) {
+    throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Cannot identify the ownership transaction.");
+  }
+  const committed = registry === tx.commit;
+  if (!committed) {
+    for (const { key, before, after } of tx.files.toReversed()) {
+      if (!OWNER_FILES.includes(key) || !SHA256_HEX_RE.test(after) ||
+          (before !== null && typeof before !== "string")) {
+        throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Invalid recovery entry.");
+      }
+      const file = paths[key];
+      const hash = digestFile(file);
+      if (hash === (before === null ? null : computeSha256(before))) continue;
+      if (hash !== after) {
+        throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "State changed outside the transaction.");
+      }
+      if (before === null) fs.unlinkSync(file);
+      else writeFileAtomicValidated(paths, file, before);
+    }
+  } else if (tx.created.length) {
+    for (const file of [paths.pendingJsonPath, paths.pendingMdPath]) {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+  }
+  for (const rel of committed ? tx.retired : tx.created) {
+    removeSnapshot(archiveFile(paths, rel, rel.endsWith(".md") ? "baton" : "session"));
+  }
+  fs.unlinkSync(paths.journalPath);
+}
+
+// Preflight the entire publication before creating even a temporary file.
+// Snapshot data and undo records are subject to the same policy as CURRENT.
+function publishState(paths, { owner, sessions, markdown, prev = markdown, prd, archives = [], retired = [] }) {
+  validateRegistry(owner, sessions);
+  validateSessionTransition(paths, sessions);
+  const registry = JSON.stringify(sessions, null, 2) + "\n";
+  const changes = [
+    ...(prd === undefined ? [] : [["prdPath", prd]]),
+    ["prevPath", prev, parseAndValidateBatonMarkdown],
+    ["currentPath", markdown, parseAndValidateBatonMarkdown],
+    ["ownerPath", JSON.stringify(owner, null, 2) + "\n", (s) => validateOwnerLock(JSON.parse(s))],
+  ];
+  assertFinalSerializedClean(registry, paths);
+  for (const [rel, content] of archives) {
+    assertFinalSerializedClean(content, paths);
+    if (fs.existsSync(path.join(paths.dir, rel))) {
+      throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Archive name already exists.");
+    }
+  }
+  const files = changes.map(([key, content]) => {
+    assertFinalSerializedClean(content, paths);
+    const before = fs.existsSync(paths[key]) ? fs.readFileSync(paths[key], "utf8") : null;
+    if (before !== null) assertFinalSerializedClean(before, paths);
+    return { key, before, after: computeSha256(content) };
+  });
+  const tx = {
+    base: digestFile(paths.sessionsPath), commit: computeSha256(registry), files,
+    created: archives.map(([rel]) => rel),
+    retired: retired.map((file) => "archive/" + path.basename(file)),
+  };
+  if (tx.base === tx.commit) {
+    throw new TrustedCoreError(ERROR_CODES.GENERATION_CONFLICT, "Publication must advance ownership.");
+  }
+  const journal = { transaction: tx, sha256: computeSha256(JSON.stringify(tx)) };
+  writeFileAtomicValidated(paths, paths.journalPath, JSON.stringify(journal), JSON.parse);
+  try {
+    for (const [rel, content] of archives) {
+      writeImmutableArchiveFile(paths, path.join(paths.dir, rel), content);
+    }
+    for (const [key, content, validate] of changes) {
+      writeFileAtomicValidated(paths, paths[key], content, validate);
+    }
+    writeFileAtomicValidated(paths, paths.sessionsPath, registry, (s) => validateRegistry(owner, JSON.parse(s)));
+  } finally {
+    // Idempotent even if recovery itself is interrupted.
+    recoverPublication(paths);
+  }
 }
 
 export function verifyPrdHash(repoRoot, expectedSha256, { scope = null } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
+  return withStateLock(paths, () => checkPrdBytes(paths, expectedSha256));
+}
+
+function checkPrdBytes(paths, expectedSha256) {
   if (!fs.existsSync(paths.prdPath)) {
     throw new TrustedCoreError(ERROR_CODES.PRD_MISSING, "PRD.md anchor file is missing.", {
       path: paths.prdPath,
@@ -1345,7 +1492,7 @@ export function validateOwnerLock(owner) {
       { field: "owner.lock.active_baton_id" }
     );
   }
-  if (!Number.isInteger(owner.generation) || owner.generation < 1) {
+  if (!Number.isSafeInteger(owner.generation) || owner.generation < 1) {
     throw new TrustedCoreError(
       ERROR_CODES.SCHEMA_INVALID,
       "owner.lock generation must be a positive integer.",
@@ -1448,7 +1595,7 @@ export function validatePendingHandoffSchema(pending) {
       "pending-handoff to_session_id must differ from from_session_id."
     );
   }
-  if (!Number.isInteger(pending.base_generation) || pending.base_generation < 1) {
+  if (!Number.isSafeInteger(pending.base_generation) || pending.base_generation < 1) {
     throw new TrustedCoreError(
       ERROR_CODES.SCHEMA_INVALID,
       "pending-handoff.base_generation must be a positive integer.",
@@ -1456,7 +1603,7 @@ export function validatePendingHandoffSchema(pending) {
     );
   }
   if (
-    !Number.isInteger(pending.generation) ||
+    !Number.isSafeInteger(pending.generation) ||
     pending.generation !== pending.base_generation + 1
   ) {
     throw new TrustedCoreError(
@@ -1477,7 +1624,7 @@ export function validatePendingHandoffSchema(pending) {
   }
   if (
     pending.timeout_ms !== undefined &&
-    (!Number.isInteger(pending.timeout_ms) || pending.timeout_ms <= 0)
+    (!Number.isSafeInteger(pending.timeout_ms) || pending.timeout_ms <= 0)
   ) {
     throw new TrustedCoreError(
       ERROR_CODES.SCHEMA_INVALID,
@@ -1592,11 +1739,11 @@ export function initTrustedState({
     );
   }
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
   fs.mkdirSync(paths.dir, { recursive: true });
   fs.mkdirSync(paths.archiveDir, { recursive: true });
 
-  return withRotationLock(paths.lockDir, () => {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
     let existingSessions = {};
     if (fs.existsSync(paths.sessionsPath)) {
       existingSessions = readJsonStrict(paths.sessionsPath).sessions || {};
@@ -1657,16 +1804,6 @@ export function initTrustedState({
 
     const { baton, markdown, redactions } = prepareSanitizedBaton(rawBaton, secretPolicy, allowlist);
 
-    writeFileAtomicValidated(paths.prdPath, safePrdContent);
-    writeFileAtomicValidated(paths.currentPath, markdown, (diskText) => {
-      parseAndValidateBatonMarkdown(diskText);
-      assertFinalSerializedClean(diskText, { allowlist });
-    });
-    writeFileAtomicValidated(paths.prevPath, markdown, (diskText) => {
-      parseAndValidateBatonMarkdown(diskText);
-      assertFinalSerializedClean(diskText, { allowlist });
-    });
-
     const owner = {
       schema_version: TRUSTED_SCHEMA_VERSION,
       active_session_id: baton.binding.session_id,
@@ -1677,7 +1814,6 @@ export function initTrustedState({
       prd_hash: baton.prd.sha256,
       updated_at: now,
     };
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(owner, null, 2) + "\n");
 
     const sessions = {
       schema_version: TRUSTED_SCHEMA_VERSION,
@@ -1696,7 +1832,7 @@ export function initTrustedState({
         },
       },
     };
-    writeSessionsRegistry(paths, sessions);
+    publishState(paths, { owner, sessions, markdown, prd: safePrdContent });
 
     return {
       ok: true,
@@ -1731,10 +1867,9 @@ export function writeCurrentBaton({
   scope = null,
 } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
-    const sessionsDoc = readJsonStrict(paths.sessionsPath);
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
+    const { owner, sessionsDoc, raw: previousRaw } = readActiveState(paths);
     const callerBinding = normalizeBinding(binding);
 
     const sessionRecord = sessionsDoc.sessions?.[callerBinding.session_id];
@@ -1746,7 +1881,7 @@ export function writeCurrentBaton({
       );
     }
 
-    if (!Number.isInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
+    if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
       throw new TrustedCoreError(
         ERROR_CODES.GENERATION_CONFLICT,
         `Optimistic concurrency conflict: expected generation ${expectedGeneration}, actual on-disk generation is ${owner.generation}.`,
@@ -1770,16 +1905,6 @@ export function writeCurrentBaton({
       }
     );
 
-    verifyPrdHash(paths.repoRoot, owner.prd_hash, { scope: paths.scope });
-
-    // Ensure current file is readable/valid before preserving it in PREV.md.
-    let previousRaw = null;
-    if (fs.existsSync(paths.currentPath)) {
-      const existingText = fs.readFileSync(paths.currentPath, "utf8");
-      parseAndValidateBatonMarkdown(existingText);
-      previousRaw = existingText;
-    }
-
     const nextGeneration = owner.generation + 1;
     const now = new Date().toISOString();
     const candidate = {
@@ -1798,28 +1923,13 @@ export function writeCurrentBaton({
 
     const { baton, markdown, redactions } = prepareSanitizedBaton(candidate, secretPolicy, allowlist);
 
-    if (previousRaw !== null) {
-      writeFileAtomicValidated(paths.prevPath, previousRaw, (diskText) => {
-        parseAndValidateBatonMarkdown(diskText);
-      });
-    }
-
-    writeFileAtomicValidated(paths.currentPath, markdown, (diskText) => {
-      parseAndValidateBatonMarkdown(diskText);
-      assertFinalSerializedClean(diskText, { allowlist });
-    });
-
     const nextOwner = {
       ...owner,
       generation: nextGeneration,
       updated_at: now,
     };
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(nextOwner, null, 2) + "\n");
-
-    if (sessionsDoc.sessions?.[owner.active_session_id]) {
-      sessionsDoc.sessions[owner.active_session_id].generation = nextGeneration;
-      writeSessionsRegistry(paths, sessionsDoc);
-    }
+    sessionsDoc.sessions[owner.active_session_id].generation = nextGeneration;
+    publishState(paths, { owner: nextOwner, sessions: sessionsDoc, markdown, prev: previousRaw });
 
     return {
       ok: true,
@@ -1827,7 +1937,7 @@ export function writeCurrentBaton({
       owner: nextOwner,
       redactions,
       redaction_preview: redactionPreview(redactions),
-      prevPreserved: previousRaw !== null,
+      prevPreserved: true,
     };
   });
 }
@@ -1866,11 +1976,10 @@ export function updatePrd({
   }
 
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
-    const sessionsDoc = readJsonStrict(paths.sessionsPath);
-    if (!Number.isInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
+    const { owner, sessionsDoc, baton: currentBaton } = readActiveState(paths, { confirmedUpdate: true });
+    if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
       throw new TrustedCoreError(
         ERROR_CODES.GENERATION_CONFLICT,
         `Optimistic concurrency conflict on PRD update: expected generation ${expectedGeneration}, actual ${owner.generation}.`,
@@ -1886,8 +1995,6 @@ export function updatePrd({
       );
     }
 
-    const previousRaw = fs.readFileSync(paths.currentPath, "utf8");
-    const currentBaton = parseAndValidateBatonMarkdown(previousRaw);
     const findings = [];
     const safeBody = sanitizeDeep(
       `${newContent.trimEnd()}\n\n<!-- changelog ${newVersion.trim()}: ${changelogEntry.trim()} -->\n`,
@@ -1911,13 +2018,6 @@ export function updatePrd({
     const { baton, markdown, redactions } = prepareSanitizedBaton(updatedBaton, secretPolicy, allowlist);
     findings.push(...redactions);
 
-    writeFileAtomicValidated(paths.prdPath, safeBody);
-    writeFileAtomicValidated(paths.prevPath, previousRaw, (t) => parseAndValidateBatonMarkdown(t));
-    writeFileAtomicValidated(paths.currentPath, markdown, (t) => {
-      parseAndValidateBatonMarkdown(t);
-      assertFinalSerializedClean(t, { allowlist });
-    });
-
     const nextOwner = {
       ...owner,
       generation: nextGen,
@@ -1925,12 +2025,9 @@ export function updatePrd({
       prd_hash: nextPrdHash,
       updated_at: now,
     };
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(nextOwner, null, 2) + "\n");
-
-    if (sessionsDoc.sessions?.[owner.active_session_id]) {
-      sessionsDoc.sessions[owner.active_session_id].generation = nextGen;
-      writeSessionsRegistry(paths, sessionsDoc);
-    }
+    sessionsDoc.sessions[owner.active_session_id].generation = nextGen;
+    // The previous hash cannot authorize recovery under the newly confirmed PRD.
+    publishState(paths, { owner: nextOwner, sessions: sessionsDoc, markdown, prd: safeBody });
 
     return { ok: true, baton, owner: nextOwner, prdHash: nextPrdHash, redactions: findings, redaction_preview: redactionPreview(findings) };
   });
@@ -1940,16 +2037,12 @@ export function updatePrd({
  * Load and strictly verify CURRENT.md (fail-closed on schema, fingerprint, dirty worktree,
  * or 1-byte PRD tamper).
  */
-export function loadAndVerifyBaton({
-  repoRoot,
-  expectedBinding = null,
-  requireCleanWorktree = true,
-  bindingOverride = null,
-  scope = null,
-  acceptBranchChange = false,
-  acceptWorktreeMove = false,
-} = {}) {
-  const paths = getStatePaths(repoRoot, { scope });
+export function loadAndVerifyBaton(options = {}) {
+  const paths = getStatePaths(options.repoRoot, options);
+  return withStateLock(paths, () => verifyLocked(paths, options));
+}
+
+function readActiveState(paths, { confirmedUpdate = false } = {}) {
   if (!fs.existsSync(paths.currentPath)) {
     throw new TrustedCoreError(
       ERROR_CODES.STATE_NOT_INITIALIZED,
@@ -1958,9 +2051,9 @@ export function loadAndVerifyBaton({
     );
   }
 
-  let baton;
+  let baton, raw;
   try {
-    const raw = fs.readFileSync(paths.currentPath, "utf8");
+    raw = fs.readFileSync(paths.currentPath, "utf8");
     baton = parseAndValidateBatonMarkdown(raw);
   } catch (err) {
     const canRollback = fs.existsSync(paths.prevPath);
@@ -1973,9 +2066,11 @@ export function loadAndVerifyBaton({
     throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, String(err), { canRollback });
   }
 
-  const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
+  assertFinalSerializedClean(raw, paths);
+  const { owner, sessionsDoc } = readOwnership(paths);
   verifyFingerprint(owner.binding, baton.binding);
   if (
+    baton.state !== "active" ||
     owner.active_baton_id !== baton.baton_id ||
     owner.active_session_id !== baton.binding.session_id ||
     owner.generation !== baton.generation ||
@@ -2003,7 +2098,15 @@ export function loadAndVerifyBaton({
     );
   }
 
-  verifyPrdHash(paths.repoRoot, baton.prd.sha256, { scope: paths.scope });
+  if (!confirmedUpdate) checkPrdBytes(paths, owner.prd_hash);
+  return { owner, baton, sessionsDoc, raw };
+}
+
+function verifyLocked(paths, {
+  expectedBinding = null, requireCleanWorktree = true, bindingOverride = null,
+  acceptBranchChange = false, acceptWorktreeMove = false,
+}) {
+  const { owner, baton } = readActiveState(paths);
 
   const live = getRepoBindingForMutation(paths.repoRoot, {
     session_id: baton.binding.session_id,
@@ -2048,12 +2151,12 @@ export function loadAndVerifyBaton({
 }
 
 /**
- * Roll back a corrupted CURRENT.md from PREV.md atomically and restore owner.lock + active session generation.
+ * Recover the previous content as a new generation. Never reuse a writer's lease.
  */
 export function rollbackFromPrev({ repoRoot, scope = null } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
     if (!fs.existsSync(paths.prevPath)) {
       throw new TrustedCoreError(
         ERROR_CODES.ROLLBACK_UNAVAILABLE,
@@ -2072,47 +2175,23 @@ export function rollbackFromPrev({ repoRoot, scope = null } = {}) {
       );
     }
 
-    const sessionsDoc = readJsonStrict(paths.sessionsPath);
-    if (sessionsDoc.sessions?.[prevBaton.binding.session_id]?.state === "superseded") {
-      throw new TrustedCoreError(
-        ERROR_CODES.SESSION_SUPERSEDED,
-        `Cannot roll back into superseded session "${prevBaton.binding.session_id}".`
-      );
-    }
-
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
+    const { owner, sessionsDoc } = readOwnership(paths);
     verifyFingerprint(owner.binding, prevBaton.binding);
     verifyFingerprint(owner.binding, collectRepoBinding(paths.repoRoot, owner.binding).binding);
-    verifyPrdHash(paths.repoRoot, prevBaton.prd.sha256, { scope: paths.scope });
-
-    writeFileAtomicValidated(paths.currentPath, prevRaw, (diskText) => {
-      parseAndValidateBatonMarkdown(diskText);
-      assertFinalSerializedClean(diskText, { allowlist });
-    });
-
-    const restoredOwner = {
-      schema_version: TRUSTED_SCHEMA_VERSION,
-      active_session_id: prevBaton.binding.session_id,
-      active_baton_id: prevBaton.baton_id,
-      generation: prevBaton.generation,
-      binding: prevBaton.binding,
-      prd_version: prevBaton.prd.version,
-      prd_hash: prevBaton.prd.sha256,
-      updated_at: new Date().toISOString(),
-    };
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(restoredOwner, null, 2) + "\n");
-
-    if (sessionsDoc.sessions?.[prevBaton.binding.session_id]) {
-      sessionsDoc.sessions[prevBaton.binding.session_id].generation = prevBaton.generation;
-      writeSessionsRegistry(paths, sessionsDoc);
+    checkPrdBytes(paths, owner.prd_hash);
+    if (prevBaton.state !== "active" || prevBaton.generation > owner.generation ||
+        prevBaton.prd.version !== owner.prd_version || prevBaton.prd.sha256 !== owner.prd_hash) {
+      throw new TrustedCoreError(ERROR_CODES.ROLLBACK_UNAVAILABLE, "PREV.md is outside the active PRD or generation.");
     }
-
-    return {
-      ok: true,
-      restored: true,
-      baton: prevBaton,
-      owner: restoredOwner,
-    };
+    const generation = owner.generation + 1;
+    const updated_at = new Date().toISOString();
+    const baton = { ...prevBaton, generation, updated_at };
+    const restoredOwner = { ...owner, generation, updated_at };
+    sessionsDoc.sessions[owner.active_session_id].generation = generation;
+    publishState(paths, {
+      owner: restoredOwner, sessions: sessionsDoc, markdown: serializeBatonMarkdown(baton), prev: prevRaw,
+    });
+    return { ok: true, restored: true, baton, owner: restoredOwner };
   });
 }
 
@@ -2135,10 +2214,9 @@ export function prepareHandoff({
   timeoutMs = 15 * 60 * 1000,
 } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
-    const sessionsDoc = readJsonStrict(paths.sessionsPath);
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
+    const { owner, sessionsDoc } = readActiveState(paths);
     const callerBinding = normalizeBinding(fromBinding);
 
     const fromRec = sessionsDoc.sessions?.[callerBinding.session_id];
@@ -2150,7 +2228,7 @@ export function prepareHandoff({
       );
     }
 
-    if (!Number.isInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
+    if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration !== owner.generation) {
       throw new TrustedCoreError(
         ERROR_CODES.GENERATION_CONFLICT,
         `Optimistic concurrency conflict in prepare: expected generation ${expectedGeneration}, actual ${owner.generation}.`,
@@ -2201,8 +2279,6 @@ export function prepareHandoff({
       live.binding,
       { requireCleanWorktree, dirtyFiles: live.dirtyFiles }
     );
-
-    verifyPrdHash(paths.repoRoot, owner.prd_hash, { scope: paths.scope });
 
     const nextGeneration = owner.generation + 1;
     const now = new Date().toISOString();
@@ -2275,11 +2351,11 @@ export function prepareHandoff({
     const pendingJson = JSON.stringify(pendingRecord, null, 2) + "\n";
     assertFinalSerializedClean(pendingJson, { allowlist });
 
-    writeFileAtomicValidated(paths.pendingMdPath, markdown, (diskText) => {
+    writeFileAtomicValidated(paths, paths.pendingMdPath, markdown, (diskText) => {
       parseAndValidateBatonMarkdown(diskText);
       assertFinalSerializedClean(diskText, { allowlist });
     });
-    writeFileAtomicValidated(paths.pendingJsonPath, pendingJson, (diskText) => {
+    writeFileAtomicValidated(paths, paths.pendingJsonPath, pendingJson, (diskText) => {
       validatePendingHandoffSchema(JSON.parse(diskText));
       assertFinalSerializedClean(diskText, { allowlist });
     });
@@ -2312,8 +2388,8 @@ export function ackHandoff({
   scope = null,
 } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
     if (!fs.existsSync(paths.pendingJsonPath) || !fs.existsSync(paths.pendingMdPath)) {
       throw new TrustedCoreError(
         ERROR_CODES.HANDOFF_PENDING_MISSING,
@@ -2321,9 +2397,8 @@ export function ackHandoff({
       );
     }
 
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
+    const { owner, sessionsDoc, raw: oldCurrentRaw } = readActiveState(paths);
     const pending = readPending(paths);
-    const sessionsDoc = readJsonStrict(paths.sessionsPath);
 
     if (pending.state === "expired") {
       throw new TrustedCoreError(
@@ -2423,7 +2498,7 @@ export function ackHandoff({
       );
     }
 
-    if (!Number.isInteger(generation) || generation !== pending.generation) {
+    if (!Number.isSafeInteger(generation) || generation !== pending.generation) {
       throw new TrustedCoreError(
         ERROR_CODES.HANDOFF_ACK_MISMATCH,
         "Ack generation does not match pending handoff; old session remains active.",
@@ -2440,7 +2515,7 @@ export function ackHandoff({
     }
 
     // Re-verify live PRD.md bytes have not changed by even 1 byte since prepare.
-    verifyPrdHash(paths.repoRoot, pending.prd_hash, { scope: paths.scope });
+    checkPrdBytes(paths, pending.prd_hash);
 
     // Verify caller's successor binding matches pending binding and live repo.
     const successorBinding = normalizeBinding(toBinding);
@@ -2470,15 +2545,6 @@ export function ackHandoff({
     const activeMarkdown = serializeBatonMarkdown(activeBaton);
     assertFinalSerializedClean(activeMarkdown, { allowlist });
 
-    // Archive immutable snapshot of old baton + read-only session tombstone.
-    const oldCurrentRaw = fs.readFileSync(paths.currentPath, "utf8");
-    const oldBaton = parseAndValidateBatonMarkdown(oldCurrentRaw);
-    verifyFingerprint(owner.binding, oldBaton.binding);
-    if (oldBaton.generation !== owner.generation || oldBaton.prd.sha256 !== owner.prd_hash) {
-      throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Cannot archive a divergent CURRENT.md.");
-    }
-    assertFinalSerializedClean(oldCurrentRaw, { allowlist });
-
     const archiveBatonName = buildArchiveFilename(
       "baton",
       owner.active_baton_id,
@@ -2496,7 +2562,6 @@ export function ackHandoff({
 
     // Validate retirements before writing the next snapshot pair.
     const retired = compactSnapshots(paths, sessionsDoc, ARCHIVE_LIMIT - 1);
-    writeImmutableArchiveFile(path.join(paths.archiveDir, archiveBatonName), oldCurrentRaw);
 
     const tombstoneRecord = {
       schema_version: TRUSTED_SCHEMA_VERSION,
@@ -2514,22 +2579,6 @@ export function ackHandoff({
       },
       archived_baton_path: archiveBatonRel,
     };
-    writeImmutableArchiveFile(
-      path.join(paths.archiveDir, archiveSessionName),
-      JSON.stringify(tombstoneRecord, null, 2) + "\n"
-    );
-
-    // Seed PREV.md and CURRENT.md with the newly promoted active baton so any later rollback
-    // restores the new active session rather than resurrecting the superseded session.
-    writeFileAtomicValidated(paths.prevPath, activeMarkdown, (t) => {
-      parseAndValidateBatonMarkdown(t);
-      assertFinalSerializedClean(t, { allowlist });
-    });
-    writeFileAtomicValidated(paths.currentPath, activeMarkdown, (t) => {
-      parseAndValidateBatonMarkdown(t);
-      assertFinalSerializedClean(t, { allowlist });
-    });
-
     const nextOwner = {
       schema_version: TRUSTED_SCHEMA_VERSION,
       active_session_id: activeBaton.binding.session_id,
@@ -2540,15 +2589,7 @@ export function ackHandoff({
       prd_hash: activeBaton.prd.sha256,
       updated_at: now,
     };
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(nextOwner, null, 2) + "\n");
-
-    const oldRec = sessionsDoc.sessions?.[owner.active_session_id] || {
-      session_id: owner.active_session_id,
-      baton_id: owner.active_baton_id,
-      generation: owner.generation,
-      binding: owner.binding,
-      created_at: now,
-    };
+    const oldRec = sessionsDoc.sessions[owner.active_session_id];
     sessionsDoc.sessions[owner.active_session_id] = {
       ...oldRec,
       state: "superseded",
@@ -2567,18 +2608,13 @@ export function ackHandoff({
       superseded_by: null,
       archive_path: null,
     };
-    writeSessionsRegistry(paths, sessionsDoc);
-
-    // Clear staged pending handoff files after durable commit.
-    try {
-      fs.unlinkSync(paths.pendingJsonPath);
-    } catch {}
-    try {
-      fs.unlinkSync(paths.pendingMdPath);
-    } catch {}
-
-    // The registry now owns the compact read-only records, even after a crash.
-    for (const file of retired) fs.unlinkSync(file);
+    publishState(paths, {
+      owner: nextOwner, sessions: sessionsDoc, markdown: activeMarkdown, retired,
+      archives: [
+        [archiveBatonRel, oldCurrentRaw],
+        [archiveSessionRel, JSON.stringify(tombstoneRecord, null, 2) + "\n"],
+      ],
+    });
     return {
       ok: true,
       phase: "acked",
@@ -2612,7 +2648,7 @@ function expireIfDue(paths, pending) {
   }
   if (pending.state !== "expired" && Date.now() >= deadline) {
     pending = { ...pending, state: "expired", expired_at: new Date().toISOString() };
-    writeFileAtomicValidated(paths.pendingJsonPath, JSON.stringify(pending, null, 2) + "\n");
+    writeFileAtomicValidated(paths, paths.pendingJsonPath, JSON.stringify(pending, null, 2) + "\n");
   }
   return pending;
 }
@@ -2631,8 +2667,8 @@ export function addTranscriptEntry({
   if (typeof sessionId !== "string" || !sessionId.trim() || typeof text !== "string" || !text.trim()) {
     throw new TrustedCoreError(ERROR_CODES.FINGERPRINT_MISSING, "sessionId and non-empty transcript text are required.");
   }
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
     fs.mkdirSync(paths.dir, { recursive: true });
     if (!TRUST_BOUNDARIES.has(trustBoundary)) {
       throw new TrustedCoreError(ERROR_CODES.SCHEMA_INVALID, "Invalid transcript trust boundary.");
@@ -2648,8 +2684,9 @@ export function addTranscriptEntry({
       session_id: sessionId.trim(), seq, timestamp: isoTimestamp(timestamp),
       trust_boundary: trustBoundary, text,
     }, secretPolicy, findings, new WeakSet(), allowlist);
-    assertFinalSerializedClean(JSON.stringify(entry), { allowlist });
-    fs.appendFileSync(paths.transcriptPath, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+    const line = JSON.stringify(entry) + "\n";
+    assertFinalSerializedClean(line, paths);
+    fs.appendFileSync(paths.transcriptPath, line, { encoding: "utf8", mode: 0o600 });
     return { ok: true, entry, redactions: findings, redaction_preview: redactionPreview(findings), path: paths.transcriptPath };
   });
 }
@@ -2713,8 +2750,8 @@ export function addDecision({
       !topic.trim() || !DECISION_STATUSES.has(status) || !(sessionId.trim() || source.trim())) {
     throw new TrustedCoreError(ERROR_CODES.SCHEMA_INVALID, "A topic, valid status and source or session are required.");
   }
-  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-  return withRotationLock(paths.lockDir, () => {
+  return withStateLock(paths, () => {
+    const { allowlist } = paths;
     const existing = readDecisions(paths);
     const findings = [];
     const safe = (value) => sanitizeDeep(value, secretPolicy, findings, new WeakSet(), allowlist)
@@ -2728,7 +2765,7 @@ export function addDecision({
     if (index >= 0) existing[index] = entry; else existing.push(entry);
     const markdown = serializeDecisionLedger(existing);
     assertFinalSerializedClean(markdown, { allowlist });
-    writeFileAtomicValidated(paths.decisionsPath, markdown, parseDecisions);
+    writeFileAtomicValidated(paths, paths.decisionsPath, markdown, parseDecisions);
     return { ok: true, entry, updated: index >= 0, path: paths.decisionsPath, redaction_preview: redactionPreview(findings) };
   });
 }
@@ -2745,8 +2782,8 @@ export function listDecisions({ repoRoot, status = null, topic = null, sessionId
 /** An explicit abort can release a failed launch before the scheduled timeout. */
 export function abortHandoff({ repoRoot, scope = null, timeoutMs = null, force = false, reason = "aborted" } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  return withRotationLock(paths.lockDir, () => {
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
+  return withStateLock(paths, () => {
+    const { owner } = readActiveState(paths);
     const pending = readPending(paths);
     const ageMs = Date.now() - Date.parse(pending.prepared_at);
     if (timeoutMs != null && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
@@ -2773,8 +2810,8 @@ export function reanchorFingerprint({
   repoRoot, scope = null, acceptBranchChange = false, acceptWorktreeMove = false, requireCleanWorktree = true,
 } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  return withRotationLock(paths.lockDir, () => {
-    const { owner, baton, liveRepo, warnings } = loadAndVerifyBaton({
+  return withStateLock(paths, () => {
+    const { owner, baton, liveRepo, warnings } = verifyLocked(paths, {
       repoRoot, scope, acceptBranchChange, acceptWorktreeMove, requireCleanWorktree,
     });
     const binding = normalizeBinding(liveRepo);
@@ -2795,14 +2832,8 @@ export function reanchorFingerprint({
     const nextBaton = { ...baton, binding, generation, updated_at };
     const nextOwner = { ...owner, binding, generation, updated_at };
     const markdown = serializeBatonMarkdown(nextBaton);
-    const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
-    assertFinalSerializedClean(markdown, { allowlist });
-    // Keep the rollback checkpoint on the same, explicitly accepted anchor.
-    writeFileAtomicValidated(paths.prevPath, markdown, parseAndValidateBatonMarkdown);
-    writeFileAtomicValidated(paths.currentPath, markdown, parseAndValidateBatonMarkdown);
-    writeFileAtomicValidated(paths.ownerPath, JSON.stringify(nextOwner, null, 2) + "\n");
     Object.assign(active, { binding, generation });
-    writeSessionsRegistry(paths, sessions);
+    publishState(paths, { owner: nextOwner, sessions, markdown });
     return { ok: true, reanchored: true, warnings, binding, owner: nextOwner, baton: nextBaton };
   });
 }
@@ -2875,7 +2906,7 @@ export function runRelayStressTest({ rounds: count = 20 } = {}) {
       owner = ack.owner;
       const verified = loadAndVerifyBaton({ repoRoot: root });
       previous = verified.baton;
-      if (verified.owner.active_session_id !== "stress-" + round || previous.generation !== round + 1) {
+      if (verified.owner.active_session_id !== "stress-" + round || previous.generation !== round + 1 + rollbackCheckpoints.length) {
         throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Successor did not take ownership.");
       }
       if (JSON.stringify(previous.sections.hard_constraints) === JSON.stringify(constraints)) retained++;
@@ -2889,12 +2920,13 @@ export function runRelayStressTest({ rounds: count = 20 } = {}) {
         files.filter((name) => name.startsWith("baton-")).length === pairs;
       maxBytes = Math.max(maxBytes, stateBytes(stateDir));
       if (round === 1 || round % 5 === 0 || round === count) {
-        const before = fs.readFileSync(init.paths.prev);
+        const before = parseAndValidateBatonMarkdown(fs.readFileSync(init.paths.prev, "utf8"));
         fs.writeFileSync(init.paths.current, "corrupted\n");
         const restored = rollbackFromPrev({ repoRoot: root });
-        if (!before.equals(fs.readFileSync(init.paths.current)) ||
-            restored.owner.active_session_id !== owner.active_session_id ||
-            restored.owner.generation !== owner.generation) {
+        const recovered = loadAndVerifyBaton({ repoRoot: root });
+        if (JSON.stringify(before.sections) !== JSON.stringify(recovered.baton.sections) ||
+            recovered.owner.active_session_id !== owner.active_session_id ||
+            recovered.owner.generation !== owner.generation + 1) {
           throw new TrustedCoreError(ERROR_CODES.CORRUPT_STATE, "Checkpoint recovery failed.");
         }
         previous = restored.baton;
@@ -2932,15 +2964,14 @@ export function runRelayStressTest({ rounds: count = 20 } = {}) {
  */
 export function listSessions(repoRoot, { scope = null } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  const doc = readJsonStrict(paths.sessionsPath);
-  return Object.values(doc.sessions || {});
+  return withStateLock(paths, () => Object.values(readOwnership(paths).sessionsDoc.sessions));
 }
 
 export function getTrustedStatus(repoRoot, { scope = null } = {}) {
   const paths = getStatePaths(repoRoot, { scope });
-  return withRotationLock(paths.lockDir, () => {
-    const owner = validateOwnerLock(readJsonStrict(paths.ownerPath));
-    const sessions = listSessions(repoRoot, { scope });
+  return withStateLock(paths, () => {
+    const { owner, sessionsDoc } = readOwnership(paths);
+    const sessions = Object.values(sessionsDoc.sessions);
     const pending = fs.existsSync(paths.pendingJsonPath) ? readPending(paths) : null;
     return { ok: true, owner, pending, sessions, hasPrev: fs.existsSync(paths.prevPath) };
   });
