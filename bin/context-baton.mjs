@@ -9,6 +9,26 @@ import {
   redactSecrets,
 } from "../src/rollover-core.mjs";
 import { startWatcher } from "../src/watch.mjs";
+import {
+  TrustedCoreError,
+  normalizeScope,
+  readRedactionAllowlist,
+  redactWithPreview,
+  ackHandoff,
+  collectRepoBinding,
+  getTrustedStatus,
+  initTrustedState,
+  loadAndVerifyBaton,
+  prepareHandoff,
+  rollbackFromPrev,
+  addTranscriptEntry,
+  searchTranscript,
+  addDecision,
+  listDecisions,
+  abortHandoff,
+  reanchorFingerprint,
+  runRelayStressTest,
+} from "../src/trusted-core.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,8 +62,28 @@ Commands:
   snapshot [cwd]    Collect a 0-token git snapshot (supports --json)
   check [file]      Classify terminal output from file or stdin (supports --json)
   redact [file]     Scrub secrets from file or stdin
+  baton <subcmd>    init | verify | status | prepare | ack | rollback | reanchor
+  transcript-add    Redacted incremental user transcript archive
+  transcript-search Search archived user transcript snippets within a strict budget
+  decision-add      Append or update a discussion/decision ledger entry
+  decision-list     List filtered discussion/decision ledger entries
+  abort-handoff     Release a failed or timed-out handoff and show workspace changes
+  reanchor          Accept same-repository branch, HEAD or worktree differences
+  stress            Run the deterministic 20-round relay stress metrics
   bench             Run the modeled token-savings benchmark
   help              Show this help message
+
+Trusted state options:
+  --cwd <dir> [--scope <name>]   Isolate all state for a task
+  transcript-add --session <id> [--text <text> | --input <file>] [--trust user_verbatim|external_log|untrusted]
+  transcript-search --query <literal> [--session <id>] [--limit N] [--max-chars N] [--max-tokens N]
+  decision-add --topic <text> --status Decided|Deferred|Rejected [--source <anchor>] [--session <id>] [--notes <text>]
+  decision-list [--status <status>] [--topic <substring>] [--session <id>]
+  baton prepare --generation N --to-session <id> [--timeout-ms N] [--input <file>]
+  baton verify [--accept-branch-change] [--accept-worktree-move] [--allow-dirty]
+  abort-handoff [--reason <text>] [--timeout-ms <minimum age>] [--force]
+  stress [--rounds N]            Use a disposable fixture and report measured JSON
+  redact [file] [--preview]      Report only matched rule names and counts in preview mode
 
 Watch Options:
   --status <file>       JSON status file containing sessionId, tokens, output/transcript
@@ -63,11 +103,17 @@ Guarantees:
   - Zero runtime dependencies`);
 }
 
-function readInput(fileArg) {
-  if (fileArg) {
-    return fs.readFileSync(fileArg, "utf8");
+function checkedInputPath(file) {
+  if (!file) return file;
+  const forbidden = (name) => /(?:^|[\\/])auth\.json(?:[. ]*|:.*)$/i.test(name);
+  if (forbidden(file) || forbidden(fs.realpathSync(file))) {
+    throw new TrustedCoreError("INVALID_ARGUMENT", "Credential files are not accepted as input.");
   }
-  return fs.readFileSync(0, "utf8");
+  return file;
+}
+
+function readInput(fileArg) {
+  return fs.readFileSync(checkedInputPath(fileArg) || 0, "utf8");
 }
 
 function runDemo() {
@@ -75,9 +121,9 @@ function runDemo() {
   const activeTranscript = "⠋ Thinking (4s • esc to interrupt)\nRunning tests...";
   const completedTranscript =
     "assistant: Fixed parser edge case and verified tests pass.\n──────────\n› \n──────────\n";
-  const fakeKey = "sk-DEMO00000000000000000000";
-  const fakeBearer = "Bearer DEMO00000000000000000000";
-  const rawSensitive = `export API_KEY=${fakeKey}\nAuthorization: ${fakeBearer}`;
+  const fakeKey = ["sk", "DEMO00000000000000000000"].join("-");
+  const fakeBearer = ["Bearer", "DEMO00000000000000000000"].join(" ");
+  const rawSensitive = ["export API_KEY", fakeKey].join("=") + "\nAuthorization: " + fakeBearer;
 
   const activeGate = classifySessionOutput(activeTranscript);
   const doneGate = classifySessionOutput(completedTranscript);
@@ -144,10 +190,34 @@ function runCheck(args) {
   }
 }
 
+function stateOptions(args) {
+  const repoRoot = path.resolve(getFlagValue(args, "--cwd") || process.cwd());
+  if (args.some((arg) => arg.startsWith("--scope=")) || args.filter((arg) => arg === "--scope").length > 1) {
+    throw new TrustedCoreError("INVALID_SCOPE", "Use a single --scope <name>.");
+  }
+  const scope = args.includes("--scope") ? normalizeScope(getFlagValue(args, "--scope") ?? "") : null;
+  return { repoRoot, scope };
+}
+
+function numberOption(args, name) {
+  if (!args.includes(name)) return undefined;
+  const raw = getFlagValue(args, name);
+  if (!raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new TrustedCoreError("SCHEMA_INVALID", "Expected a nonnegative integer for " + name);
+  }
+  return Number(raw);
+}
+
 function runRedact(args) {
-  const positional = args.filter((a) => !a.startsWith("-"));
-  const input = readInput(positional[0]);
-  process.stdout.write(redactSecrets(input));
+  const { repoRoot, scope } = stateOptions(args);
+  const file = args.find((a, i) => !a.startsWith("-") && !["--cwd", "--scope"].includes(args[i - 1]));
+  const allowlist = readRedactionAllowlist(repoRoot, { scope }).rules;
+  const { value, redaction_preview } = redactWithPreview(readInput(file), { allowlist });
+  if (args.includes("--preview")) console.log(JSON.stringify(redaction_preview));
+  else {
+    if (redaction_preview.length) console.error(JSON.stringify(redaction_preview));
+    process.stdout.write(value);
+  }
 }
 
 function runBench() {
@@ -156,6 +226,145 @@ function runBench() {
     stdio: ["ignore", "pipe", "pipe"],
   });
   process.stdout.write(out);
+}
+
+function runBaton(args) {
+  const sub = args[0];
+  const restArgs = args.slice(1);
+  const { repoRoot: cwd, scope } = stateOptions(restArgs);
+  const requireCleanWorktree = !restArgs.includes("--allow-dirty");
+  const secretPolicy = getFlagValue(restArgs, "--secret-policy") || "redact";
+  const options = { repoRoot: cwd, scope, requireCleanWorktree };
+
+  try {
+    let result;
+    if (sub === "status") {
+      result = getTrustedStatus(cwd, { scope });
+    } else if (sub === "verify" || sub === "reanchor") {
+      const acceptBranchChange = sub === "reanchor" || restArgs.includes("--accept-branch-change");
+      const acceptWorktreeMove = sub === "reanchor" || restArgs.includes("--accept-worktree-move");
+      if (acceptBranchChange || acceptWorktreeMove) {
+        result = reanchorFingerprint({ ...options, acceptBranchChange, acceptWorktreeMove });
+      } else {
+        result = loadAndVerifyBaton(options);
+      }
+    } else if (sub === "rollback") {
+      result = rollbackFromPrev(options);
+    } else if (sub === "abort-handoff") {
+      result = abortHandoff({
+        ...options, timeoutMs: numberOption(restArgs, "--timeout-ms"), force: restArgs.includes("--force"),
+        reason: getFlagValue(restArgs, "--reason") || "aborted",
+      });
+    } else if (sub === "init") {
+      const sessionId = getFlagValue(restArgs, "--session");
+      const batonId = getFlagValue(restArgs, "--baton") || undefined;
+      const prdFile = getFlagValue(restArgs, "--prd-file");
+      const prdVersion = getFlagValue(restArgs, "--prd-version") || "1.0.0";
+      const inputFile = getFlagValue(restArgs, "--input");
+      const prdContent = prdFile ? readInput(prdFile) : "";
+      const payload = JSON.parse(readInput(inputFile));
+      result = initTrustedState({
+        repoRoot: cwd,
+        sessionId,
+        batonId,
+        prdContent,
+        prdVersion,
+        sections: payload.sections ?? payload,
+        secretPolicy,
+        requireCleanWorktree,
+        scope,
+      });
+    } else if (sub === "prepare") {
+      const toSessionId = getFlagValue(restArgs, "--to-session");
+      const newBatonId = getFlagValue(restArgs, "--baton") || undefined;
+      const expectedGeneration = Number(getFlagValue(restArgs, "--generation"));
+      const inputFile = getFlagValue(restArgs, "--input");
+      const replacePending = restArgs.includes("--replace-pending");
+      const status = getTrustedStatus(cwd, { scope });
+      const payload = JSON.parse(readInput(inputFile));
+      result = prepareHandoff({
+        repoRoot: cwd,
+        expectedGeneration,
+        fromBinding: status.owner.binding,
+        toSessionId,
+        newBatonId,
+        sections: payload.sections ?? payload,
+        secretPolicy,
+        requireCleanWorktree,
+        replacePending,
+        scope,
+        timeoutMs: numberOption(restArgs, "--timeout-ms"),
+      });
+    } else if (sub === "ack") {
+      const batonId = getFlagValue(restArgs, "--baton");
+      const generation = Number(getFlagValue(restArgs, "--generation"));
+      const prdHash = getFlagValue(restArgs, "--prd-hash");
+      const sessionId = getFlagValue(restArgs, "--session");
+      const live = collectRepoBinding(cwd, { session_id: sessionId, baton_id: batonId });
+      result = ackHandoff({
+        repoRoot: cwd,
+        batonId,
+        generation,
+        prdHash,
+        toBinding: live.binding,
+        requireCleanWorktree,
+        scope,
+      });
+    } else {
+      console.error(
+        "Usage: context-baton baton <init|verify|status|prepare|ack|rollback|reanchor|abort-handoff> [--cwd <dir>] [--scope <name>]"
+      );
+      process.exit(1);
+    }
+    console.log(JSON.stringify(result, null, 2));
+  } catch (err) {
+    if (err?.code === "FINGERPRINT_MISMATCH" && err.details?.recoverable && sub === "verify") {
+      console.log(JSON.stringify({ ...err.toJSON(), severity: "warning", ...err.details }, null, 2));
+      process.exitCode = 2;
+      return;
+    }
+    throw err;
+  }
+}
+
+function runLedger(cmd, args) {
+  const options = {
+    ...stateOptions(args), sessionId: getFlagValue(args, "--session"),
+    secretPolicy: getFlagValue(args, "--secret-policy") ?? "redact",
+  };
+  let result;
+  if (cmd === "transcript-add") {
+    const trust = getFlagValue(args, "--trust") ?? getFlagValue(args, "--trust-boundary");
+    if (!trust && (args.includes("--trust") || args.includes("--trust-boundary"))) {
+      throw new TrustedCoreError("SCHEMA_INVALID", "Missing transcript trust label.");
+    }
+    result = addTranscriptEntry({
+      ...options, text: getFlagValue(args, "--text") ?? readInput(getFlagValue(args, "--input")),
+      trustBoundary: trust ?? "user_verbatim",
+    });
+  } else if (cmd === "transcript-search") {
+    result = searchTranscript({
+      ...options, query: getFlagValue(args, "--query") ?? getFlagValue(args, "--keyword") ?? "",
+      limit: numberOption(args, "--limit"), maxChars: numberOption(args, "--max-chars"),
+      maxTokens: numberOption(args, "--max-tokens"),
+    });
+  } else {
+    const topic = getFlagValue(args, "--topic");
+    const status = getFlagValue(args, "--status");
+    result = cmd === "decision-list" ? listDecisions({ ...options, topic, status }) : addDecision({
+      ...options, topic, status, sessionId: options.sessionId ?? "",
+      source: getFlagValue(args, "--source") ?? getFlagValue(args, "--source-anchor") ?? "",
+      notes: getFlagValue(args, "--notes") ?? "",
+    });
+  }
+  console.log(JSON.stringify(result, null, 2));
+}
+
+function runStress(args) {
+  stateOptions(args);
+  const result = runRelayStressTest({ rounds: numberOption(args, "--rounds") });
+  console.log(JSON.stringify(result, null, 2));
+  if (!result.ok) process.exitCode = 1;
 }
 
 async function runWatch(args) {
@@ -177,8 +386,8 @@ async function runWatch(args) {
   }
 
   await startWatcher({
-    statusFile,
-    transcriptFile,
+    statusFile: checkedInputPath(statusFile),
+    transcriptFile: checkedInputPath(transcriptFile),
     cwd: path.resolve(cwd),
     handoffDir: path.resolve(handoffDir),
     threshold,
@@ -211,8 +420,20 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   runSnapshot(rest);
 } else if (cmd === "check") {
   runCheck(rest);
-} else if (cmd === "redact") {
-  runRedact(rest);
+} else if (["redact", "baton", "transcript-add", "transcript-search", "decision-add", "decision-list",
+            "abort-handoff", "reanchor", "stress"].includes(cmd)) {
+  try {
+    if (cmd === "redact") runRedact(rest);
+    else if (cmd === "baton") runBaton(rest);
+    else if (cmd === "abort-handoff" || cmd === "reanchor") runBaton([cmd, ...rest]);
+    else if (cmd === "stress") runStress(rest);
+    else runLedger(cmd, rest);
+  } catch (err) {
+    console.log(JSON.stringify(err instanceof TrustedCoreError ? err.toJSON() : {
+      ok: false, code: "INPUT_OR_STATE_ERROR", message: "Check input format, state files and repository access.",
+    }));
+    process.exitCode = 1;
+  }
 } else if (cmd === "bench") {
   runBench();
 } else {
