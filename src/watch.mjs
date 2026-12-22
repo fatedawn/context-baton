@@ -15,6 +15,10 @@ import {
   checkActiveRelayBeforeSpawn,
   detectSilentRelayStall,
 } from "./handoff-guard.mjs";
+import {
+  addTranscriptEntry,
+  redactSecretsAndPii,
+} from "./trusted-core.mjs";
 
 const DEFAULT_THRESHOLD = 90000;
 const DEFAULT_INTERVAL_MS = 30000;
@@ -71,7 +75,20 @@ function buildHandoffMarkdown({ sessionId, title, cwd, tokens, threshold, gitSna
   return redactSecrets(raw);
 }
 
-function runCommandSpec(spec, extraArgs = [], cwd = process.cwd()) {
+function buildSummaryEnv(summary) {
+  return {
+    CONTEXT_BATON_SUMMARY: JSON.stringify(summary),
+    CONTEXT_BATON_TITLE: String(summary.title ?? ""),
+    CONTEXT_BATON_SUPERSEDED_BY: summary.supersededBy ? String(summary.supersededBy) : "",
+    CONTEXT_BATON_BATON_ID: summary.batonId ? String(summary.batonId) : "",
+    CONTEXT_BATON_GENERATION: summary.generation !== null && summary.generation !== undefined ? String(summary.generation) : "",
+    CONTEXT_BATON_HANDOFF_PATH: summary.handoffPath ? String(summary.handoffPath) : "",
+    CONTEXT_BATON_DECISION_COUNT: String(summary.decisionCount ?? 0),
+    CONTEXT_BATON_ARCHIVED_AT: summary.archivedAt ? String(summary.archivedAt) : "",
+  };
+}
+
+function runCommandSpec(spec, extraArgs = [], cwd = process.cwd(), envExtra = null) {
   if (!spec) return { ok: true, skipped: true };
   if (typeof spec === "function") {
     return spec(...extraArgs);
@@ -85,6 +102,7 @@ function runCommandSpec(spec, extraArgs = [], cwd = process.cwd()) {
     encoding: "utf8",
     timeout: 30000,
     stdio: ["ignore", "pipe", "pipe"],
+    ...(envExtra ? { env: { ...process.env, ...envExtra } } : {}),
   });
   return { ok: true, stdout: stdout.trim() };
 }
@@ -122,6 +140,9 @@ export function runWatchTick({
   freeRamBytes = os.freemem(),
   onRollover = null,
   archiveOld = null,
+  transcriptExport = null,
+  transcriptTrustBoundary = "external_log",
+  scope = null,
   expectedPid = null,
   currentPid = null,
   nextSteps = [],
@@ -307,12 +328,81 @@ export function runWatchTick({
   });
   writeFileAtomic(handoffPath, markdown);
 
-  // 6. Launch successor window via safe hook/execFileSync array (no raw shell)
+  // 6. Build structured summary payload
+  const effectiveExpectedPid = expectedPid ?? src.expectedPid ?? null;
+  const effectiveCurrentPid = currentPid ?? src.currentPid ?? null;
+  const summaryBase = {
+    title: redactSecrets(title),
+    supersededBy: src.supersededBy ?? src.nextSessionId ?? null,
+    batonId: src.batonId ?? src.baton_id ?? null,
+    generation: Number.isFinite(Number(src.generation)) ? Number(src.generation) : null,
+    handoffPath,
+    decisionCount: Number.isFinite(Number(src.decisionCount ?? src.decision_count))
+      ? Number(src.decisionCount ?? src.decision_count)
+      : 0,
+    archivedAt: null,
+  };
+
+  // 6a. Pre-rollover redacted transcript snapshot export (opt-in, safe argv, no shell)
+  let transcriptExported = false;
+  let transcriptPath = null;
+  let transcriptSeq = null;
+  let transcriptExportReason = "NOT_REQUESTED";
+  if (transcriptExport) {
+    try {
+      const exportEnv = buildSummaryEnv(summaryBase);
+      const expRes = typeof transcriptExport === "function"
+        ? runCommandSpec(transcriptExport, [sessionId, summaryBase], effectiveCwd)
+        : runCommandSpec(transcriptExport, [sessionId, JSON.stringify(summaryBase)], effectiveCwd, exportEnv);
+      const rawSnapshot =
+        typeof expRes === "string"
+          ? expRes
+          : typeof expRes?.stdout === "string"
+            ? expRes.stdout
+            : typeof expRes?.text === "string"
+              ? expRes.text
+              : "";
+      const redactedSnapshot = redactSecretsAndPii(rawSnapshot).trim();
+      if (!redactedSnapshot) {
+        transcriptExportReason = "EMPTY_SNAPSHOT";
+      } else {
+        const indexed = addTranscriptEntry({
+          repoRoot: effectiveCwd,
+          sessionId,
+          text: redactedSnapshot,
+          timestamp: new Date(now),
+          scope,
+          trustBoundary: transcriptTrustBoundary,
+          secretPolicy: "redact",
+        });
+        transcriptExported = true;
+        transcriptPath = indexed.path;
+        transcriptSeq = indexed.entry.seq;
+        transcriptExportReason = "EXPORTED";
+      }
+    } catch (err) {
+      transcriptExportReason = `TRANSCRIPT_EXPORT_FAILED:${redactSecrets(err instanceof Error ? err.message : String(err))}`;
+    }
+  }
+
+  // 6b. Launch successor window via safe hook/execFileSync array (no raw shell)
   let successor = { ok: false, skipped: true };
   if (onRollover) {
     try {
-      const res = runCommandSpec(onRollover, [handoffPath], effectiveCwd);
+      const rolloverEnv = buildSummaryEnv(summaryBase);
+      const res = typeof onRollover === "function"
+        ? runCommandSpec(onRollover, [handoffPath, summaryBase], effectiveCwd)
+        : runCommandSpec(onRollover, [handoffPath, JSON.stringify(summaryBase)], effectiveCwd, rolloverEnv);
       successor = res && typeof res === "object" ? { ...res, ok: res.ok !== false } : { ok: Boolean(res) };
+      if (successor.supersededBy && !summaryBase.supersededBy) {
+        summaryBase.supersededBy = String(successor.supersededBy);
+      } else if (typeof successor.stdout === "string" && successor.stdout.startsWith("{") && !summaryBase.supersededBy) {
+        try {
+          const parsedOut = JSON.parse(successor.stdout);
+          if (parsedOut?.supersededBy) summaryBase.supersededBy = String(parsedOut.supersededBy);
+          if (parsedOut?.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
+        } catch {}
+      }
     } catch (err) {
       return {
         action: "rollover_failed",
@@ -321,7 +411,12 @@ export function runWatchTick({
         tokens,
         threshold,
         handoffPath,
+        transcriptExported,
+        transcriptPath,
+        transcriptSeq,
+        transcriptExportReason,
         archived: false,
+        summary: summaryBase,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
         apply: true,
       };
@@ -335,15 +430,20 @@ export function runWatchTick({
     if (!onRollover || !successor.ok) {
       archiveReason = "SUCCESSOR_NOT_CONFIRMED";
     } else {
-      const pidCheck = verifyPidIdentity(expectedPid, currentPid);
+      const pidCheck = verifyPidIdentity(effectiveExpectedPid, effectiveCurrentPid);
       if (!pidCheck.ok) {
         archiveReason = `PID_VERIFY_FAILED:${pidCheck.reason}`;
       } else {
+        summaryBase.archivedAt = new Date(now).toISOString();
         try {
-          const aRes = runCommandSpec(archiveOld, [sessionId], effectiveCwd);
+          const archiveEnv = buildSummaryEnv(summaryBase);
+          const aRes = typeof archiveOld === "function"
+            ? runCommandSpec(archiveOld, [sessionId, summaryBase], effectiveCwd)
+            : runCommandSpec(archiveOld, [sessionId, JSON.stringify(summaryBase)], effectiveCwd, archiveEnv);
           archived = aRes && typeof aRes === "object" ? aRes.ok !== false : Boolean(aRes);
           archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
         } catch (err) {
+          summaryBase.archivedAt = null;
           archiveReason = `ARCHIVE_FAILED:${redactSecrets(err instanceof Error ? err.message : String(err))}`;
         }
       }
@@ -358,9 +458,14 @@ export function runWatchTick({
     threshold,
     state: classification.state,
     handoffPath,
+    transcriptExported,
+    transcriptPath,
+    transcriptSeq,
+    transcriptExportReason,
     successorOk: Boolean(successor.ok && !successor.skipped),
     archived,
     archiveReason,
+    summary: summaryBase,
     apply: true,
   };
 }
