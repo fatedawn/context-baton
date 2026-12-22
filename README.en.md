@@ -31,6 +31,8 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 | **Worker execution (51 turns)** | `4,855,200` (`4.86M`) | `2,545,800` (`2.55M`, 2 rollovers) | **-47.6%** |
 | **Prompt cache 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **-55.2% at all rates** |
 
+![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
+
 ## One-Click Quickstart (`v1.3.1`)
 
 Run with zero flag wrangling using the root launchers, or invoke directly via `npx`:
