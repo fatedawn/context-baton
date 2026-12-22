@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runWatchTick } from "../src/watch.mjs";
+import { searchTranscript } from "../src/trusted-core.mjs";
 
 const IDLE_OUTPUT = "assistant: Done. All tests pass.\n──────────\n› \n──────────\n";
 const BUSY_OUTPUT = "⠋ Thinking (4s • esc to interrupt)\nRunning build...";
@@ -317,6 +318,91 @@ test("watch blocks archiveOld when PID verification fails or is missing", () => 
     assert.equal(res.archived, false);
     assert.match(res.archiveReason, /^PID_VERIFY_FAILED:/);
     assert.equal(archived, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch runs pre-rollover redacted transcript export before onRollover and indexes for search", () => {
+  const dir = mkTmpDir("cb-watch-tx-export-");
+  const hoDir = path.join(dir, ".handoff");
+  const events = [];
+  const fakeKey = ["sk", "EXPORTSECRET99999999999999"].join("-");
+  try {
+    // Dry-run does not execute transcriptExport
+    const dryRes = runWatchTick({
+      session: { sessionId: "s-tx-1", tokens: 95000, output: IDLE_OUTPUT },
+      cwd: dir,
+      handoffDir: hoDir,
+      threshold: 90000,
+      apply: false,
+      freeRamBytes: 8 * GiB,
+      transcriptExport: () => {
+        events.push("export");
+        return { stdout: `Discussed migration plan API_KEY=${fakeKey}` };
+      },
+    });
+    assert.equal(dryRes.action, "would_rollover");
+    assert.deepEqual(events, []);
+
+    // Apply mode exports BEFORE onRollover, redacts secrets, and indexes into TRANSCRIPT.jsonl
+    const res = runWatchTick({
+      session: { sessionId: "s-tx-1", tokens: 95000, output: IDLE_OUTPUT },
+      cwd: dir,
+      handoffDir: hoDir,
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      transcriptExport: () => {
+        events.push("export");
+        return { stdout: `Discussed migration plan API_KEY=${fakeKey}` };
+      },
+      onRollover: () => {
+        events.push("rollover");
+        return { ok: true, supersededBy: "s-tx-2" };
+      },
+    });
+
+    assert.equal(res.action, "rolled_over");
+    assert.equal(res.transcriptExported, true);
+    assert.equal(res.transcriptExportReason, "EXPORTED");
+    assert.equal(typeof res.transcriptPath, "string");
+    assert.equal(res.transcriptSeq, 1);
+    assert.deepEqual(events, ["export", "rollover"]);
+
+    const rawFile = fs.readFileSync(res.transcriptPath, "utf8");
+    assert.equal(rawFile.includes(fakeKey), false);
+    assert.match(rawFile, /<REDACTED_[A-Z_]+>/);
+
+    const found = searchTranscript({ repoRoot: dir, query: "migration plan" });
+    assert.equal(found.results.length, 1);
+    assert.equal(found.results[0].session_id, "s-tx-1");
+    assert.equal(found.results[0].trust_boundary, "external_log");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch records transcript export failure without crashing rollover", () => {
+  const dir = mkTmpDir("cb-watch-tx-fail-");
+  const hoDir = path.join(dir, ".handoff");
+  try {
+    const res = runWatchTick({
+      session: { sessionId: "s-tx-err", tokens: 95000, output: IDLE_OUTPUT },
+      cwd: dir,
+      handoffDir: hoDir,
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      transcriptExport: () => {
+        throw new Error("exporter unavailable");
+      },
+      onRollover: () => ({ ok: true }),
+    });
+    assert.equal(res.action, "rolled_over");
+    assert.equal(res.successorOk, true);
+    assert.equal(res.transcriptExported, false);
+    assert.match(res.transcriptExportReason, /^TRANSCRIPT_EXPORT_FAILED:/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

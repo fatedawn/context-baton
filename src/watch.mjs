@@ -15,6 +15,10 @@ import {
   checkActiveRelayBeforeSpawn,
   detectSilentRelayStall,
 } from "./handoff-guard.mjs";
+import {
+  addTranscriptEntry,
+  redactSecretsAndPii,
+} from "./trusted-core.mjs";
 
 const DEFAULT_THRESHOLD = 90000;
 const DEFAULT_INTERVAL_MS = 30000;
@@ -136,6 +140,9 @@ export function runWatchTick({
   freeRamBytes = os.freemem(),
   onRollover = null,
   archiveOld = null,
+  transcriptExport = null,
+  transcriptTrustBoundary = "external_log",
+  scope = null,
   expectedPid = null,
   currentPid = null,
   nextSteps = [],
@@ -321,7 +328,7 @@ export function runWatchTick({
   });
   writeFileAtomic(handoffPath, markdown);
 
-  // 6. Build structured summary payload & launch successor window via safe hook/execFileSync array (no raw shell)
+  // 6. Build structured summary payload
   const effectiveExpectedPid = expectedPid ?? src.expectedPid ?? null;
   const effectiveCurrentPid = currentPid ?? src.currentPid ?? null;
   const summaryBase = {
@@ -335,6 +342,50 @@ export function runWatchTick({
       : 0,
     archivedAt: null,
   };
+
+  // 6a. Pre-rollover redacted transcript snapshot export (opt-in, safe argv, no shell)
+  let transcriptExported = false;
+  let transcriptPath = null;
+  let transcriptSeq = null;
+  let transcriptExportReason = "NOT_REQUESTED";
+  if (transcriptExport) {
+    try {
+      const exportEnv = buildSummaryEnv(summaryBase);
+      const expRes = typeof transcriptExport === "function"
+        ? runCommandSpec(transcriptExport, [sessionId, summaryBase], effectiveCwd)
+        : runCommandSpec(transcriptExport, [sessionId, JSON.stringify(summaryBase)], effectiveCwd, exportEnv);
+      const rawSnapshot =
+        typeof expRes === "string"
+          ? expRes
+          : typeof expRes?.stdout === "string"
+            ? expRes.stdout
+            : typeof expRes?.text === "string"
+              ? expRes.text
+              : "";
+      const redactedSnapshot = redactSecretsAndPii(rawSnapshot).trim();
+      if (!redactedSnapshot) {
+        transcriptExportReason = "EMPTY_SNAPSHOT";
+      } else {
+        const indexed = addTranscriptEntry({
+          repoRoot: effectiveCwd,
+          sessionId,
+          text: redactedSnapshot,
+          timestamp: new Date(now),
+          scope,
+          trustBoundary: transcriptTrustBoundary,
+          secretPolicy: "redact",
+        });
+        transcriptExported = true;
+        transcriptPath = indexed.path;
+        transcriptSeq = indexed.entry.seq;
+        transcriptExportReason = "EXPORTED";
+      }
+    } catch (err) {
+      transcriptExportReason = `TRANSCRIPT_EXPORT_FAILED:${redactSecrets(err instanceof Error ? err.message : String(err))}`;
+    }
+  }
+
+  // 6b. Launch successor window via safe hook/execFileSync array (no raw shell)
   let successor = { ok: false, skipped: true };
   if (onRollover) {
     try {
@@ -360,6 +411,10 @@ export function runWatchTick({
         tokens,
         threshold,
         handoffPath,
+        transcriptExported,
+        transcriptPath,
+        transcriptSeq,
+        transcriptExportReason,
         archived: false,
         summary: summaryBase,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
@@ -403,6 +458,10 @@ export function runWatchTick({
     threshold,
     state: classification.state,
     handoffPath,
+    transcriptExported,
+    transcriptPath,
+    transcriptSeq,
+    transcriptExportReason,
     successorOk: Boolean(successor.ok && !successor.skipped),
     archived,
     archiveReason,

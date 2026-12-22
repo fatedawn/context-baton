@@ -35,6 +35,12 @@ import {
   reanchorFingerprint,
   runRelayStressTest,
 } from "../src/trusted-core.mjs";
+import {
+  formatSessionTable,
+  normalizeRowsWithDecisions,
+  filterSessionRows,
+  writeDashboardHtml,
+} from "../src/dashboard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +89,7 @@ Commands:
   baton <subcmd>    init | verify | status | prepare | ack | rollback | reanchor
   history           List session succession chain (alias: session-list)
   session-list      Read-only view of active & superseded sessions
+  dashboard         Generate self-contained static HTML session overview
   transcript-add    Redacted incremental user transcript archive
   transcript-search Search archived user transcript snippets within a strict budget
   decision-add      Append or update a discussion/decision ledger entry
@@ -99,7 +106,8 @@ Trusted state options:
   transcript-search --query <literal> [--session <id>] [--limit N] [--max-chars N] [--max-tokens N]
   decision-add --topic <text> --status Decided|Deferred|Rejected [--source <anchor>] [--session <id>] [--notes <text>]
   decision-list [--status <status>] [--topic <substring>] [--session <id>]
-  history [--cwd <dir>] [--scope <name>] [--query <text>] [--json]
+  history [--cwd <dir>] [--scope <name>] [--query <text>] [--table] [--html <outPath>] [--json]
+  dashboard --out <path> [--cwd <dir>] [--scope <name>] [--query <text>] [--json]
   baton prepare --generation N --to-session <id> [--timeout-ms N] [--input <file>]
   baton verify [--accept-branch-change] [--accept-worktree-move] [--allow-dirty]
   abort-handoff [--reason <text>] [--timeout-ms <minimum age>] [--force]
@@ -119,6 +127,9 @@ Watch Options:
   --on-rollover-arg <arg>   Repeatable extra argument for --on-rollover-cmd
   --archive-old-cmd <bin>   Optional old-session archive executable (safe argv, PID-gated)
   --archive-old-arg <arg>   Repeatable extra argument for --archive-old-cmd
+  --transcript-export-cmd <bin>  Optional pre-rollover transcript exporter (safe argv, redacted)
+  --transcript-export-arg <arg>  Repeatable extra argument for --transcript-export-cmd
+  --scope <name>                 Optional trusted-core scope for indexed transcripts
   --expected-pid-file <f>   JSON file describing expected PID identity for archive gate
   --current-pid-file <f>    JSON file describing live PID identity for archive gate
   --active-sessions <f> JSON file with active session list for duplicate-launch guard
@@ -396,41 +407,37 @@ function runLedger(cmd, args) {
 function runHistory(args) {
   const { repoRoot, scope } = stateOptions(args);
   const queryRaw = getFlagValue(args, "--query");
-  const query = queryRaw ? queryRaw.trim().toLowerCase() : "";
   const jsonFlag = args.includes("--json");
-  const rows = listSessions(repoRoot, { scope })
-    .map((rec) => ({
-      session_id: rec.session_id,
-      state: rec.state,
-      generation: rec.generation,
-      baton_id: rec.baton_id,
-      superseded_by: rec.superseded_by ?? null,
-      superseded_at: rec.superseded_at ?? null,
-      archive_path: rec.archive_path ?? null,
-      snapshot_sha256: rec.snapshot_sha256 ?? null,
-    }))
-    .sort((a, b) => (a.generation - b.generation) || a.session_id.localeCompare(b.session_id))
-    .filter((rec) => {
-      if (!query) return true;
-      const hay = [
-        rec.session_id,
-        rec.state,
-        rec.baton_id,
-        rec.superseded_by?.session_id ?? "",
-        rec.archive_path ?? "",
-        rec.snapshot_sha256 ?? "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(query);
-    });
+  const tableFlag = args.includes("--table");
+  const htmlOut = getFlagValue(args, "--html");
+  if (args.includes("--html") && !htmlOut) {
+    throw new TrustedCoreError("INVALID_ARGUMENT", "--html requires an output file path.");
+  }
+
+  if (htmlOut) {
+    const written = writeDashboardHtml({ repoRoot, scope, query: queryRaw, outPath: htmlOut });
+    if (jsonFlag) {
+      console.log(JSON.stringify(written, null, 2));
+    } else {
+      console.log(`Dashboard written to ${written.outPath} (${written.bytes} bytes)`);
+    }
+    return;
+  }
+
+  const sessions = listSessions(repoRoot, { scope });
+  const decisions = listDecisions({ repoRoot, scope }).entries || [];
+  const rows = filterSessionRows(normalizeRowsWithDecisions(sessions, decisions), queryRaw);
 
   if (jsonFlag) {
     console.log(JSON.stringify({ ok: true, count: rows.length, query: queryRaw ?? null, sessions: rows }, null, 2));
     return;
   }
   if (rows.length === 0) {
-    console.log(query ? `No sessions matching "${queryRaw}".` : "No sessions recorded.");
+    console.log(queryRaw ? `No sessions matching "${queryRaw}".` : "No sessions recorded.");
+    return;
+  }
+  if (tableFlag) {
+    console.log(formatSessionTable(rows));
     return;
   }
   for (const r of rows) {
@@ -438,8 +445,24 @@ function runHistory(args) {
     const archive = r.archive_path ?? "-";
     const sha = r.snapshot_sha256 ? r.snapshot_sha256.slice(0, 12) : "-";
     console.log(
-      `gen=${r.generation} session_id=${r.session_id} state=${r.state} superseded_by=${next} archive_path=${archive} snapshot_sha256=${sha}`
+      `gen=${r.generation} session_id=${r.session_id} state=${r.state} superseded_by=${next} archive_path=${archive} snapshot_sha256=${sha} decisions=${r.decision_count}`
     );
+  }
+}
+
+function runDashboard(args) {
+  const { repoRoot, scope } = stateOptions(args);
+  const outPath = getFlagValue(args, "--out") ?? getFlagValue(args, "--html");
+  if (!outPath) {
+    throw new TrustedCoreError("INVALID_ARGUMENT", "dashboard requires --out <path>.");
+  }
+  const queryRaw = getFlagValue(args, "--query");
+  const jsonFlag = args.includes("--json");
+  const written = writeDashboardHtml({ repoRoot, scope, query: queryRaw, outPath });
+  if (jsonFlag) {
+    console.log(JSON.stringify(written, null, 2));
+  } else {
+    console.log(`Dashboard written to ${written.outPath} (${written.bytes} bytes)`);
   }
 }
 
@@ -476,10 +499,14 @@ async function runWatch(args) {
   const onRolloverArgs = getFlagValues(args, "--on-rollover-arg");
   const archiveOldCmd = getFlagValue(args, "--archive-old-cmd");
   const archiveOldArgs = getFlagValues(args, "--archive-old-arg");
+  const transcriptExportCmd = getFlagValue(args, "--transcript-export-cmd");
+  const transcriptExportArgs = getFlagValues(args, "--transcript-export-arg");
+  const scope = args.includes("--scope") ? normalizeScope(getFlagValue(args, "--scope") ?? "") : null;
   const expectedPidFile = getFlagValue(args, "--expected-pid-file");
   const currentPidFile = getFlagValue(args, "--current-pid-file");
   const onRollover = onRolloverCmd ? [onRolloverCmd, ...onRolloverArgs] : null;
   const archiveOld = archiveOldCmd ? [archiveOldCmd, ...archiveOldArgs] : null;
+  const transcriptExport = transcriptExportCmd ? [transcriptExportCmd, ...transcriptExportArgs] : null;
   const expectedPid = expectedPidFile ? JSON.parse(readInput(expectedPidFile)) : null;
   const currentPid = currentPidFile ? JSON.parse(readInput(currentPidFile)) : null;
 
@@ -499,6 +526,8 @@ async function runWatch(args) {
     apply,
     onRollover,
     archiveOld,
+    transcriptExport,
+    scope,
     expectedPid,
     currentPid,
     activeSessions: Array.isArray(activeSessions) ? activeSessions : [],
@@ -594,12 +623,13 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   runCheck(rest);
 } else if (cmd === "guard-check") {
   runGuardCheck(rest);
-} else if (["redact", "baton", "history", "session-list", "transcript-add", "transcript-search", "decision-add", "decision-list",
+} else if (["redact", "baton", "history", "session-list", "dashboard", "transcript-add", "transcript-search", "decision-add", "decision-list",
             "abort-handoff", "reanchor", "stress"].includes(cmd)) {
   try {
     if (cmd === "redact") runRedact(rest);
     else if (cmd === "baton") runBaton(rest);
     else if (cmd === "history" || cmd === "session-list") runHistory(rest);
+    else if (cmd === "dashboard") runDashboard(rest);
     else if (cmd === "abort-handoff" || cmd === "reanchor") runBaton([cmd, ...rest]);
     else if (cmd === "stress") runStress(rest);
     else runLedger(cmd, rest);

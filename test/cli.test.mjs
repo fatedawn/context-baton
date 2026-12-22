@@ -316,3 +316,96 @@ test("CLI history and session-list print succession chain with --query filtering
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("CLI watch --transcript-export-cmd uses safe argv, redacts secrets, and feeds transcript-search + dashboard", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cb-cli-tx-export-"));
+  const hoDir = path.join(dir, ".handoff");
+  const statusPath = path.join(dir, "status.json");
+  const exporterPath = path.join(dir, "export-transcript.mjs");
+  const sentinelPath = path.join(dir, "should-not-exist.txt");
+  const fakeKey = ["sk", "CLISECRET0000000000000000"].join("-");
+
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir, stdio: "ignore" });
+    fs.writeFileSync(path.join(dir, "README.md"), "# fixture\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+
+    initTrustedState({
+      repoRoot: dir,
+      sessionId: "sess-old",
+      batonId: "baton-old",
+      prdContent: "PRD v1",
+      prdVersion: "1.0.0",
+      sections: {
+        hard_constraints: ["Zero runtime dependencies (Node.js built-ins only)."],
+        verified: [
+          {
+            claim: "Init complete",
+            evidence: { type: "test", ref: "cli.test.mjs", summary: "ok" },
+          },
+        ],
+        failed_attempts: [],
+        next_step: "Export transcript before rollover",
+      },
+      requireCleanWorktree: true,
+    });
+
+    fs.writeFileSync(
+      statusPath,
+      JSON.stringify({
+        sessionId: "sess-old",
+        title: "Old session",
+        tokens: 96000,
+        output: "assistant: Ready to rotate.\n──────────\n› \n──────────\n",
+      })
+    );
+    fs.writeFileSync(
+      exporterPath,
+      [
+        "const [,, label, sid] = process.argv;",
+        `process.stdout.write('Snapshot ' + label + ' for ' + sid + ' token=${fakeKey}');`,
+      ].join("\n")
+    );
+
+    // Shell metacharacters must be passed literally via argv, never interpreted by a shell
+    const injectedArg = `alpha && echo PWN > ${sentinelPath}`;
+    const watchOut = JSON.parse(
+      runCli([
+        "watch",
+        "--status", statusPath,
+        "--cwd", dir,
+        "--handoff-dir", hoDir,
+        "--once",
+        "--apply",
+        "--json",
+        "--transcript-export-cmd", process.execPath,
+        "--transcript-export-arg", exporterPath,
+        "--transcript-export-arg", injectedArg,
+      ])
+    );
+
+    assert.equal(watchOut.action, "rolled_over");
+    assert.equal(watchOut.transcriptExported, true);
+    assert.equal(fs.existsSync(sentinelPath), false);
+
+    const searchOut = JSON.parse(
+      runCli(["transcript-search", "--cwd", dir, "--query", "Snapshot"])
+    );
+    assert.equal(searchOut.ok, true);
+    assert.equal(searchOut.results.length, 1);
+    assert.equal(searchOut.results[0].session_id, "sess-old");
+    assert.equal(searchOut.results[0].snippet.includes(fakeKey), false);
+    assert.match(searchOut.results[0].snippet, /<REDACTED_[A-Z_]+>/);
+
+    const dashPath = path.join(dir, "dashboard.html");
+    runCli(["dashboard", "--cwd", dir, "--out", dashPath]);
+    const html = fs.readFileSync(dashPath, "utf8");
+    assert.match(html, /Snapshot alpha/);
+    assert.equal(html.includes(fakeKey), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
