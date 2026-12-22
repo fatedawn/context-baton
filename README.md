@@ -16,9 +16,9 @@
 
 </div>
 
-![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)
+![context-baton v1.3.1 真实 Orca 分屏切窗交接演示](./docs/context-baton-v131-real.gif)
 
-<p align="center"><sub>20 秒 0-PII 双栏切窗演示（基于真实 CLI 输出合成）</sub></p>
+<p align="center"><sub>18 秒真实 Orca 隔离窗口分屏切窗录屏（0-PII，实跑 v1.3.1 CLI）</sub></p>
 
 ## 实测可复现的 Token 节省对比（估算模型）
 

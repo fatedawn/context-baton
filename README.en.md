@@ -16,9 +16,9 @@
 
 </div>
 
-![context-baton v1.2.1 0-PII window-switch handoff demo](./docs/context-baton-v121-window-switch.gif)
+![context-baton v1.3.1 real Orca split-pane window-switch demo](./docs/context-baton-v131-real.gif)
 
-<p align="center"><sub>20s 0-PII dual-pane window-switch demo (synthesized from real CLI outputs)</sub></p>
+<p align="center"><sub>18s real isolated Orca split-pane recording (0-PII, live v1.3.1 CLI output)</sub></p>
 
 ## Verified Modeled Token Savings (`node scripts/bench-model.mjs`)
 
