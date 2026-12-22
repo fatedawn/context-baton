@@ -7,10 +7,10 @@
 *让 Orca 与 T3 Code 的长任务一直保持轻量高速，避免对话膨胀烧光高价配额（估算模型：主控配额省约 96.8%，子代理与单模型基线省约 47.6%–55.2%）。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.2.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-95%20passed-success.svg)](#实证与快速开始)
+[![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#实证与快速开始)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md) · [观看切窗演示（MP4）](./docs/context-baton-v121-window-switch.mp4)
 
@@ -28,13 +28,17 @@ npx --yes github:fatedawn/context-baton demo
 
 <p align="center"><sub>20 秒 0-PII 合成双栏切窗演示（基于 <code>context-baton v1.2.1</code> 真实 CLI 输出构建，非 Orca 实时 GUI 录屏） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
 
+> **小白友好默认：** 快速开始与 Orca 预设默认**开启**安全自动归档/导出（始终经过 `verifyPidIdentity` 核验且仅导出脱敏文本）。如需关闭，加 `--no-auto-archive` 或设置 `CONTEXT_BATON_AUTO_ARCHIVE=0`。
+>
+> **可选钩子（safe-argv，无 shell）：** `watch` 支持 `--transcript-export-cmd`、`--on-rollover-cmd` 与 `--archive-old-cmd`（示例见 `scripts/orca-archive-adapter.example.mjs`）。
+>
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
 ## 核心结论（结论优先）
 
 - **主控高价配额省约 96.8%（估算模型）**：强推理模型只跑 9 轮规划与验收，输入从 `6.44M` 降到 `0.21M`。
 - **子代理自身再省约 47.6%（估算模型）**：51 轮执行加 90K 自动切窗后，从 `4.86M` 降到 `2.55M`（单模型总基线 `6.44M -> 2.88M`，**-55.2%**）。
-- **95/95 单测全过、零依赖、零 API、零 Token 消耗**：纯本地确定性 Node.js 脚本，仅需普通用户权限。
+- **106/106 单测全过、零依赖、零 API、零 Token 消耗**：纯本地确定性 Node.js 脚本，仅需普通用户权限。
 
 ![Token Savings by Layer](./docs/token-savings.svg)
 
@@ -68,6 +72,8 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
 ```bash
 context-baton demo                 # 纯本地合成演示（无副作用、0 外网）
 context-baton watch --status s.json --once --json  # 自动监测门禁与安全归档（默认 dry-run）
+context-baton history --table      # 只读会话交接链与决策数表格
+context-baton dashboard --out .handoff/dashboard.html  # 零依赖静态 HTML 会话总览看板
 context-baton snapshot . --json    # 0 Token Git 快照
 context-baton check --json         # 从 stdin 或文件判定终端会话状态
 context-baton redact               # 从 stdin 或文件脱敏敏感凭据
@@ -95,7 +101,7 @@ if (check.safeToRollover) {
 
 | 指标 | 结果 | 来源 |
 |---|---|---|
-| 单元、CLI 与安全测试（含 T3 Code 适配器） | **95 / 95 通过**，0 失败 | `node --test` |
+| 单元、CLI 与安全测试（含 T3 Code 适配器） | **106 / 106 通过**，0 失败 | `node --test` |
 | 闲置 `agy.exe` 回收（多窗口并行） | `18 -> 1`，释放 **+3.33 GB** 内存 | Windows 实测（PID 核验安全回收） |
 | 全面闲置清理（多窗口并行） | 停掉 **53** 个，提交内存 **85.4% -> 73.0%（-5.76 GiB）** | Windows 实测（PID 核验安全回收） |
 | 60 轮单窗口 vs. 90K 切窗 | `6.44M -> 2.88M`（**-55.2%**） | `node scripts/bench-model.mjs` |

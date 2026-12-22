@@ -123,6 +123,7 @@ Watch Options:
   --interval <ms>       Poll interval in milliseconds (default: 30000)
   --once                Evaluate once and exit (cron / Task Scheduler friendly)
   --apply               Enable writes & hooks (dry-run safe by default)
+  --no-auto-archive     Disable safe auto-archive/export hooks (ON by default; env: CONTEXT_BATON_AUTO_ARCHIVE=0)
   --on-rollover-cmd <bin>   Optional successor-launch executable (safe argv, no shell)
   --on-rollover-arg <arg>   Repeatable extra argument for --on-rollover-cmd
   --archive-old-cmd <bin>   Optional old-session archive executable (safe argv, PID-gated)
@@ -505,14 +506,26 @@ async function runWatch(args) {
   const expectedPidFile = getFlagValue(args, "--expected-pid-file");
   const currentPidFile = getFlagValue(args, "--current-pid-file");
   const onRollover = onRolloverCmd ? [onRolloverCmd, ...onRolloverArgs] : null;
-  const archiveOld = archiveOldCmd ? [archiveOldCmd, ...archiveOldArgs] : null;
-  const transcriptExport = transcriptExportCmd ? [transcriptExportCmd, ...transcriptExportArgs] : null;
+  const autoArchiveDisabled =
+    args.includes("--no-auto-archive") ||
+    process.env.CONTEXT_BATON_AUTO_ARCHIVE === "0" ||
+    process.env.CONTEXT_BATON_NO_AUTO_ARCHIVE === "1";
+  const archiveOld = !autoArchiveDisabled && archiveOldCmd ? [archiveOldCmd, ...archiveOldArgs] : null;
+  const transcriptExport = !autoArchiveDisabled && transcriptExportCmd ? [transcriptExportCmd, ...transcriptExportArgs] : null;
   const expectedPid = expectedPidFile ? JSON.parse(readInput(expectedPidFile)) : null;
   const currentPid = currentPidFile ? JSON.parse(readInput(currentPidFile)) : null;
 
   if (!statusFile && !transcriptFile) {
     console.error("watch requires --status <file> or --transcript <file>.");
     process.exit(1);
+  }
+
+  if (!jsonFlag) {
+    console.log(
+      autoArchiveDisabled
+        ? "[watch] Safe auto-archive/export is OFF (--no-auto-archive / CONTEXT_BATON_AUTO_ARCHIVE=0)."
+        : "[watch] Safe auto-archive/export is ON by default (PID-verified & redacted). Pass --no-auto-archive or set CONTEXT_BATON_AUTO_ARCHIVE=0 to turn off."
+    );
   }
 
   await startWatcher({
