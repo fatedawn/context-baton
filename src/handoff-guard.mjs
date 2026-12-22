@@ -536,7 +536,7 @@ export function detectSilentRelayStall({
   const userText = String(lastUserMessage || "").trim();
   const assistantText = String(lastAssistantMessage || "").trim();
 
-  if (normState === "done" || normState === "idle") {
+  if (normState === "done" || normState === "idle" || normState === "completed") {
     if (RESUME_PROMPT_RE.test(userText) && assistantText.length === 0) {
       return { stalled: true, reason: "empty_reply_after_resume" };
     }
@@ -549,7 +549,7 @@ export function detectSilentRelayStall({
   }
 
   if (
-    (normState === "working" || normState === "running") &&
+    (normState === "working" || normState === "running" || normState === "processing") &&
     Number.isFinite(stallThresholdMs) &&
     stallThresholdMs > 0 &&
     Number(idleMs) > stallThresholdMs

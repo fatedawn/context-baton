@@ -150,3 +150,95 @@ test("watch keeps old window open if successor launch fails", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("watch blocks silent relay stall (empty reply after resume)", () => {
+  const dir = mkTmpDir("cb-watch-");
+  try {
+    let launched = false;
+    const res = runWatchTick({
+      session: {
+        sessionId: "s6",
+        tokens: 95000,
+        output: IDLE_OUTPUT,
+        lastUserMessage: "continue where you left off",
+        lastAssistantMessage: "",
+      },
+      cwd: dir,
+      handoffDir: path.join(dir, ".handoff"),
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      onRollover: () => { launched = true; return { ok: true }; },
+    });
+    assert.equal(res.action, "blocked");
+    assert.equal(res.reason, "SILENT_RELAY_STALL");
+    assert.equal(res.stallReason, "empty_reply_after_resume");
+    assert.equal(launched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch blocks duplicate active relay and account-switch grace window", () => {
+  const dir = mkTmpDir("cb-watch-");
+  const now = Date.parse("2026-12-21T20:00:00Z");
+  try {
+    let launched = false;
+    const dup = runWatchTick({
+      session: { sessionId: "s7", tokens: 95000, output: IDLE_OUTPUT },
+      activeSessions: [{ id: "s7-child", sourceSessionId: "s7", state: "working" }],
+      cwd: dir,
+      handoffDir: path.join(dir, ".handoff"),
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      now,
+      onRollover: () => { launched = true; return { ok: true }; },
+    });
+    assert.equal(dup.action, "blocked");
+    assert.equal(dup.reason, "DUPLICATE_ACTIVE_RELAY");
+    assert.deepEqual(dup.existingSessionIds, ["s7-child"]);
+    assert.equal(launched, false);
+
+    const grace = runWatchTick({
+      session: { sessionId: "s8", tokens: 95000, output: IDLE_OUTPUT },
+      lastAccountSwitchAt: new Date(now - 5000).toISOString(),
+      cwd: dir,
+      handoffDir: path.join(dir, ".handoff"),
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      now,
+      onRollover: () => { launched = true; return { ok: true }; },
+    });
+    assert.equal(grace.action, "blocked");
+    assert.equal(grace.reason, "ACCOUNT_SWITCH_GRACE");
+    assert.equal(launched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch blocks multiline CLI handoff prompt on Windows or .cmd wrapper", () => {
+  const dir = mkTmpDir("cb-watch-");
+  try {
+    let launched = false;
+    const res = runWatchTick({
+      session: { sessionId: "s9", tokens: 95000, output: IDLE_OUTPUT },
+      handoffPrompt: "RULE 1\nRULE 2",
+      wrapperPath: "launch.cmd",
+      platform: "win32",
+      cwd: dir,
+      handoffDir: path.join(dir, ".handoff"),
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      onRollover: () => { launched = true; return { ok: true }; },
+    });
+    assert.equal(res.action, "blocked");
+    assert.equal(res.reason, "UNSAFE_CLI_PROMPT");
+    assert.equal(launched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

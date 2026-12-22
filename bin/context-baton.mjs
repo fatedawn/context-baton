@@ -10,6 +10,11 @@ import {
 } from "../src/rollover-core.mjs";
 import { startWatcher } from "../src/watch.mjs";
 import {
+  validateHandoffPromptArg,
+  checkActiveRelayBeforeSpawn,
+  detectSilentRelayStall,
+} from "../src/handoff-guard.mjs";
+import {
   TrustedCoreError,
   normalizeScope,
   readRedactionAllowlist,
@@ -61,6 +66,7 @@ Commands:
   watch             Poll session state and safely roll over / archive old window
   snapshot [cwd]    Collect a 0-token git snapshot (supports --json)
   check [file]      Classify terminal output from file or stdin (supports --json)
+  guard-check       Check CLI prompt truncation, duplicate relay & silent-stall guards
   redact [file]     Scrub secrets from file or stdin
   baton <subcmd>    init | verify | status | prepare | ack | rollback | reanchor
   transcript-add    Redacted incremental user transcript archive
@@ -94,6 +100,12 @@ Watch Options:
   --interval <ms>       Poll interval in milliseconds (default: 30000)
   --once                Evaluate once and exit (cron / Task Scheduler friendly)
   --apply               Enable writes & hooks (dry-run safe by default)
+  --active-sessions <f> JSON file with active session list for duplicate-launch guard
+  --last-account-switch <iso> Timestamp of last account switch for grace-window guard
+  --stall-threshold-ms <ms>   Idle threshold while working for silent-stall guard
+  --prompt <text>       CLI prompt text to validate for Windows multiline truncation
+  --wrapper <path>      Optional wrapper path (e.g. tool.cmd) for prompt guard
+  --platform <name>     Target platform override (win32/linux/darwin)
   --json                Output structured JSON
 
 Guarantees:
@@ -379,6 +391,16 @@ async function runWatch(args) {
   const once = args.includes("--once");
   const apply = args.includes("--apply");
   const jsonFlag = args.includes("--json");
+  const activeSessionsFile = getFlagValue(args, "--active-sessions");
+  const activeSessions = activeSessionsFile
+    ? JSON.parse(readInput(activeSessionsFile))
+    : [];
+  const lastAccountSwitchAt = getFlagValue(args, "--last-account-switch");
+  const stallThresholdRaw = getFlagValue(args, "--stall-threshold-ms");
+  const stallThresholdMs = stallThresholdRaw !== null ? Number(stallThresholdRaw) : undefined;
+  const handoffPrompt = getFlagValue(args, "--prompt");
+  const wrapperPath = getFlagValue(args, "--wrapper") || "";
+  const platform = getFlagValue(args, "--platform") || process.platform;
 
   if (!statusFile && !transcriptFile) {
     console.error("watch requires --status <file> or --transcript <file>.");
@@ -394,6 +416,12 @@ async function runWatch(args) {
     intervalMs,
     once,
     apply,
+    activeSessions: Array.isArray(activeSessions) ? activeSessions : [],
+    lastAccountSwitchAt,
+    stallThresholdMs,
+    handoffPrompt,
+    wrapperPath,
+    platform,
     onTick(res) {
       if (jsonFlag) {
         console.log(JSON.stringify(res));
@@ -402,6 +430,65 @@ async function runWatch(args) {
       }
     },
   });
+}
+
+function runGuardCheck(args) {
+  const jsonFlag = args.includes("--json");
+  const promptArg = getFlagValue(args, "--prompt");
+  const promptFile = getFlagValue(args, "--prompt-file");
+  const wrapperPath = getFlagValue(args, "--wrapper") || "";
+  const platform = getFlagValue(args, "--platform") || process.platform;
+  const sessionId = getFlagValue(args, "--session") || "";
+  const activeSessionsFile = getFlagValue(args, "--active-sessions");
+  const lastAccountSwitchAt = getFlagValue(args, "--last-account-switch");
+  const state = getFlagValue(args, "--state");
+  const lastUserMessage = getFlagValue(args, "--last-user") || "";
+  const lastAssistantMessage = getFlagValue(args, "--last-assistant") || "";
+  const marker = getFlagValue(args, "--marker");
+  const idleRaw = getFlagValue(args, "--idle-ms");
+  const stallRaw = getFlagValue(args, "--stall-threshold-ms");
+
+  const checks = {};
+  let ok = true;
+
+  if (promptArg !== null || promptFile !== null) {
+    const promptText = promptArg !== null ? promptArg : readInput(promptFile);
+    const promptCheck = validateHandoffPromptArg(promptText, { platform, wrapperPath });
+    checks.prompt = promptCheck;
+    if (!promptCheck.ok) ok = false;
+  }
+
+  if (activeSessionsFile !== null || lastAccountSwitchAt !== null) {
+    const parsed = activeSessionsFile ? JSON.parse(readInput(activeSessionsFile)) : [];
+    const activeCheck = checkActiveRelayBeforeSpawn({
+      sourceSessionId: sessionId,
+      activeSessions: Array.isArray(parsed) ? parsed : [],
+      lastAccountSwitchAt,
+    });
+    checks.activeRelay = activeCheck;
+    if (!activeCheck.allowed) ok = false;
+  }
+
+  if (state !== null) {
+    const stallCheck = detectSilentRelayStall({
+      state,
+      lastUserMessage,
+      lastAssistantMessage,
+      completionMarkers: marker ? [marker] : [],
+      idleMs: idleRaw !== null ? Number(idleRaw) : 0,
+      stallThresholdMs: stallRaw !== null ? Number(stallRaw) : 0,
+    });
+    checks.silentStall = stallCheck;
+    if (stallCheck.stalled) ok = false;
+  }
+
+  const out = { ok, checks };
+  if (jsonFlag) {
+    console.log(JSON.stringify(out, null, 2));
+  } else {
+    console.log(`ok=${ok} checks=${Object.keys(checks).join(",") || "none"}`);
+  }
+  if (!ok) process.exitCode = 1;
 }
 
 const argv = process.argv.slice(2);
@@ -420,6 +507,8 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   runSnapshot(rest);
 } else if (cmd === "check") {
   runCheck(rest);
+} else if (cmd === "guard-check") {
+  runGuardCheck(rest);
 } else if (["redact", "baton", "transcript-add", "transcript-search", "decision-add", "decision-list",
             "abort-handoff", "reanchor", "stress"].includes(cmd)) {
   try {

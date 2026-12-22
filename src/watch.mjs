@@ -10,6 +10,11 @@ import {
   redactSecrets,
   verifyPidIdentity,
 } from "./rollover-core.mjs";
+import {
+  assertSafeCliPrompt,
+  checkActiveRelayBeforeSpawn,
+  detectSilentRelayStall,
+} from "./handoff-guard.mjs";
 
 const DEFAULT_THRESHOLD = 90000;
 const DEFAULT_INTERVAL_MS = 30000;
@@ -120,6 +125,17 @@ export function runWatchTick({
   expectedPid = null,
   currentPid = null,
   nextSteps = [],
+  activeSessions = [],
+  lastAccountSwitchAt = null,
+  accountSwitchGraceMs = undefined,
+  lastUserMessage = undefined,
+  lastAssistantMessage = undefined,
+  completionMarkers = undefined,
+  idleMs = undefined,
+  stallThresholdMs = undefined,
+  handoffPrompt = null,
+  wrapperPath = "",
+  platform = process.platform,
   now = Date.now(),
 } = {}) {
   const src = loadSessionSource({ session, statusFile, transcriptFile });
@@ -156,6 +172,28 @@ export function runWatchTick({
     };
   }
 
+  // 2b. Silent relay stall guard
+  const stall = detectSilentRelayStall({
+    state: classification.state,
+    lastUserMessage: lastUserMessage ?? src.lastUserMessage ?? "",
+    lastAssistantMessage: lastAssistantMessage ?? src.lastAssistantMessage ?? "",
+    completionMarkers: completionMarkers ?? src.completionMarkers ?? [],
+    idleMs: idleMs ?? src.idleMs ?? 0,
+    stallThresholdMs: stallThresholdMs ?? src.stallThresholdMs ?? 0,
+  });
+  if (stall.stalled) {
+    return {
+      action: "blocked",
+      reason: "SILENT_RELAY_STALL",
+      stallReason: stall.reason,
+      sessionId,
+      tokens,
+      threshold,
+      state: classification.state,
+      apply,
+    };
+  }
+
   // 3. Rotation guardrails (duplicate handoff, cooldown, low RAM)
   try {
     checkRotation({
@@ -174,6 +212,69 @@ export function runWatchTick({
       error: redactSecrets(err instanceof Error ? err.message : String(err)),
       apply,
     };
+  }
+
+  // 3b. Duplicate-launch & account-switch grace guard
+  const activeGuard = checkActiveRelayBeforeSpawn({
+    sourceSessionId: sessionId,
+    activeSessions: activeSessions.length > 0 ? activeSessions : (src.activeSessions ?? []),
+    lastAccountSwitchAt: lastAccountSwitchAt ?? src.lastAccountSwitchAt ?? null,
+    ...(accountSwitchGraceMs !== undefined ? { accountSwitchGraceMs } : {}),
+    now,
+  });
+  if (!activeGuard.allowed) {
+    return {
+      action: "blocked",
+      reason:
+        activeGuard.reason === "account_switch_grace_window"
+          ? "ACCOUNT_SWITCH_GRACE"
+          : "DUPLICATE_ACTIVE_RELAY",
+      guardReason: activeGuard.reason,
+      waitMs: activeGuard.waitMs,
+      existingSessionIds: activeGuard.existingSessionIds,
+      sessionId,
+      tokens,
+      threshold,
+      apply,
+    };
+  }
+
+  // 3c. Windows multiline CLI prompt truncation guard
+  const promptToCheck = handoffPrompt ?? src.handoffPrompt ?? null;
+  if (promptToCheck !== null) {
+    try {
+      assertSafeCliPrompt(String(promptToCheck), { platform, wrapperPath });
+    } catch (err) {
+      return {
+        action: "blocked",
+        reason: "UNSAFE_CLI_PROMPT",
+        sessionId,
+        tokens,
+        threshold,
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+        apply,
+      };
+    }
+  }
+  if (Array.isArray(onRollover) && onRollover.length > 1) {
+    const effectiveWrapper = wrapperPath || onRollover[0];
+    for (const arg of onRollover.slice(1)) {
+      if (typeof arg === "string" && /[\r\n]/.test(arg)) {
+        try {
+          assertSafeCliPrompt(arg, { platform, wrapperPath: effectiveWrapper });
+        } catch (err) {
+          return {
+            action: "blocked",
+            reason: "UNSAFE_CLI_PROMPT",
+            sessionId,
+            tokens,
+            threshold,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+            apply,
+          };
+        }
+      }
+    }
   }
 
   // 4. Dry-run safety gate

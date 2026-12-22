@@ -17,11 +17,12 @@ function runCli(args, input) {
 
 test("CLI --help prints usage and guarantees", () => {
   const out = runCli(["--help"]);
-  assert.equal(runCli(["--version"]).trim(), "1.2.0");
-  assert.match(out, /context-baton v1\.2\.0/);
+  assert.equal(runCli(["--version"]).trim(), "1.2.1");
+  assert.match(out, /context-baton v1\.2\.1/);
   assert.match(out, /demo/);
   assert.match(out, /snapshot/);
   assert.match(out, /check/);
+  assert.match(out, /guard-check/);
   assert.match(out, /redact/);
   assert.match(out, /bench/);
   assert.match(out, /auth\.json/);
@@ -73,4 +74,41 @@ test("CLI bench outputs modeled savings JSON", () => {
   assert.equal(data.savingsPct, 55.2);
   assert.equal(data.perTier.coordinator.quotaSavedVsSinglePct, 96.8);
   assert.equal(data.perTier.workerRoll.savingsPct, 47.6);
+});
+
+test("CLI guard-check blocks multiline Windows prompts and flags silent stalls", () => {
+  const okOut = runCli(["guard-check", "--prompt", "single-line handoff", "--platform", "win32", "--json"]);
+  assert.equal(JSON.parse(okOut).ok, true);
+
+  let blockedExit = 0;
+  let blockedOut = "";
+  try {
+    runCli(["guard-check", "--prompt", "line1\nline2", "--wrapper", "agent.cmd", "--platform", "win32", "--json"]);
+  } catch (err) {
+    blockedExit = err.status;
+    blockedOut = String(err.stdout || "");
+  }
+  assert.equal(blockedExit, 1);
+  const blocked = JSON.parse(blockedOut);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.checks.prompt.reason, "windows_multiline_prompt_truncation");
+
+  let stallExit = 0;
+  let stallOut = "";
+  try {
+    runCli([
+      "guard-check",
+      "--state", "done",
+      "--last-user", "continue where you left off",
+      "--last-assistant", "",
+      "--json",
+    ]);
+  } catch (err) {
+    stallExit = err.status;
+    stallOut = String(err.stdout || "");
+  }
+  assert.equal(stallExit, 1);
+  const stalled = JSON.parse(stallOut);
+  assert.equal(stalled.ok, false);
+  assert.equal(stalled.checks.silentStall.reason, "empty_reply_after_resume");
 });
