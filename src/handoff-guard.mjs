@@ -383,3 +383,179 @@ export function appendMetricsLog(root, entry) {
   fs.appendFileSync(fp, JSON.stringify(safe) + "\n", { encoding: "utf8", mode: 0o600 });
   return fp;
 }
+
+const DEFAULT_ACCOUNT_SWITCH_GRACE_MS = 30 * 1000; // 30 seconds
+const DEFAULT_MAX_CLI_PROMPT_CHARS = 4000;
+const RESUME_PROMPT_RE = /\b(?:continue where you left off|retry with the same models)\b/i;
+
+export function isWindowsShellWrapper(wrapperPath = "", platform = process.platform) {
+  if (typeof wrapperPath === "string" && /\.(?:cmd|bat)$/i.test(wrapperPath.trim())) {
+    return true;
+  }
+  return platform === "win32";
+}
+
+export function validateHandoffPromptArg(
+  prompt,
+  { platform = process.platform, wrapperPath = "", allowMultiline = false } = {}
+) {
+  if (typeof prompt !== "string" || prompt.trim().length === 0) {
+    return {
+      ok: false,
+      reason: "empty_prompt",
+      isWindowsWrapper: isWindowsShellWrapper(wrapperPath, platform),
+      hasNewline: false,
+      lineCount: 0,
+      firstLineLength: 0,
+      recommendation: "Provide a non-empty prompt or reference a UTF-8 handoff file.",
+    };
+  }
+  const normalized = prompt.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  const hasNewline = lines.length > 1;
+  const isWindowsWrapper = isWindowsShellWrapper(wrapperPath, platform);
+  if (hasNewline && isWindowsWrapper && !allowMultiline) {
+    return {
+      ok: false,
+      reason: "windows_multiline_prompt_truncation",
+      isWindowsWrapper: true,
+      hasNewline: true,
+      lineCount: lines.length,
+      firstLineLength: lines[0].length,
+      recommendation:
+        "Use a single-line prompt or write the handoff body to a UTF-8 file and pass its path instead of multiline CLI args.",
+    };
+  }
+  return {
+    ok: true,
+    reason: "ok",
+    isWindowsWrapper,
+    hasNewline,
+    lineCount: lines.length,
+    firstLineLength: lines[0].length,
+    recommendation: null,
+  };
+}
+
+export function formatSingleLineHandoffPrompt(
+  prompt,
+  { maxChars = DEFAULT_MAX_CLI_PROMPT_CHARS } = {}
+) {
+  if (typeof prompt !== "string") {
+    throw new Error("Handoff prompt must be a string.");
+  }
+  const collapsed = prompt
+    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!collapsed) {
+    throw new Error("Handoff prompt cannot be empty.");
+  }
+  if (Number.isFinite(maxChars) && maxChars > 0 && collapsed.length > maxChars) {
+    return {
+      text: collapsed.slice(0, maxChars).trimEnd(),
+      truncated: true,
+      originalLength: collapsed.length,
+    };
+  }
+  return {
+    text: collapsed,
+    truncated: false,
+    originalLength: collapsed.length,
+  };
+}
+
+export function assertSafeCliPrompt(prompt, options = {}) {
+  const result = validateHandoffPromptArg(prompt, options);
+  if (!result.ok) {
+    throw new Error(`Unsafe CLI handoff prompt (${result.reason}): ${result.recommendation}`);
+  }
+  return result;
+}
+
+export function checkActiveRelayBeforeSpawn({
+  sourceSessionId,
+  activeSessions = [],
+  lastAccountSwitchAt = null,
+  accountSwitchGraceMs = DEFAULT_ACCOUNT_SWITCH_GRACE_MS,
+  now = Date.now(),
+} = {}) {
+  const switchTs =
+    typeof lastAccountSwitchAt === "number"
+      ? lastAccountSwitchAt
+      : lastAccountSwitchAt
+        ? Date.parse(String(lastAccountSwitchAt))
+        : NaN;
+  if (Number.isFinite(switchTs)) {
+    const elapsed = now - switchTs;
+    if (elapsed >= 0 && elapsed < accountSwitchGraceMs) {
+      return {
+        allowed: false,
+        reason: "account_switch_grace_window",
+        waitMs: accountSwitchGraceMs - elapsed,
+        existingSessionIds: [],
+      };
+    }
+  }
+
+  const srcId = typeof sourceSessionId === "string" ? sourceSessionId.trim() : "";
+  const activeStates = new Set(["working", "running", "queued", "pending", "spawning"]);
+  const matches = [];
+  for (const s of Array.isArray(activeSessions) ? activeSessions : []) {
+    if (!s || typeof s !== "object") continue;
+    const state = String(s.state || s.status || "").trim().toLowerCase();
+    const isActive = activeStates.has(state);
+    const sameSource =
+      srcId.length > 0 &&
+      (s.sourceSessionId === srcId || s.parentSessionId === srcId || s.id === srcId);
+    const autoRespawn = String(s.respawnReason || "").trim().toLowerCase() === "usage-limit";
+    if (isActive && (sameSource || autoRespawn)) {
+      matches.push(String(s.id || s.sessionId || "unknown"));
+    }
+  }
+  if (matches.length > 0) {
+    return {
+      allowed: false,
+      reason: "duplicate_active_relay",
+      waitMs: 0,
+      existingSessionIds: [...new Set(matches)],
+    };
+  }
+  return { allowed: true, reason: "ok", waitMs: 0, existingSessionIds: [] };
+}
+
+export function detectSilentRelayStall({
+  state,
+  lastUserMessage = "",
+  lastAssistantMessage = "",
+  completionMarkers = [],
+  idleMs = 0,
+  stallThresholdMs = 0,
+} = {}) {
+  const normState = String(state || "").trim().toLowerCase();
+  const userText = String(lastUserMessage || "").trim();
+  const assistantText = String(lastAssistantMessage || "").trim();
+
+  if (normState === "done" || normState === "idle") {
+    if (RESUME_PROMPT_RE.test(userText) && assistantText.length === 0) {
+      return { stalled: true, reason: "empty_reply_after_resume" };
+    }
+    const markers = Array.isArray(completionMarkers)
+      ? completionMarkers.filter((m) => typeof m === "string" && m.length > 0)
+      : [];
+    if (markers.length > 0 && !markers.some((m) => assistantText.includes(m))) {
+      return { stalled: true, reason: "missing_completion_marker" };
+    }
+  }
+
+  if (
+    (normState === "working" || normState === "running") &&
+    Number.isFinite(stallThresholdMs) &&
+    stallThresholdMs > 0 &&
+    Number(idleMs) > stallThresholdMs
+  ) {
+    return { stalled: true, reason: "idle_timeout_while_working" };
+  }
+
+  return { stalled: false, reason: "ok" };
+}

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- **SessionStart auto-hook** (`src/session-start-hook.mjs`, `scripts/session-start-hook.mjs`) for automatic isolated handoff pickup on session startup.
+- **Windows multiline prompt truncation guard** (`validateHandoffPromptArg`, `formatSingleLineHandoffPrompt`, `assertSafeCliPrompt` in `src/handoff-guard.mjs`) to catch and prevent silent newline truncation under `.cmd` / `.bat` wrappers.
+- **Duplicate-launch & silent-stall guard** (`checkActiveRelayBeforeSpawn`, `detectSilentRelayStall` in `src/handoff-guard.mjs`) to enforce a post-account-switch grace window, block duplicate active/auto-respawned relays, and flag stalled relays missing a completion reply or marker.
+
 ## [1.1.1] - 2026-12-21
 
 ### Fixed

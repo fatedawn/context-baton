@@ -1,17 +1,168 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkRotation, safeReleaseIds, takeoverPolicy } from "../src/handoff-guard.mjs";
-const GiB=1024**3, now=1700000000000;
-const row=(r={})=>({ ts: new Date(now-60000).toISOString(), oldSessionId:"old",newSessionId:"new",...r });
-test("avoid relaunch from an already handed-off source",()=>assert.throws(()=>checkRotation({oldSessionId:"old",history:[row()],freeBytes:8*GiB,now}),/already handed off/));
-test("restarts with known successor never spawn duplicate",()=>assert.throws(()=>checkRotation({oldSessionId:"old",history:[row({newSessionId:null})],freeBytes:8*GiB,now}),/inspect before retrying/));
-test("avoid concurrent burst across runs after recent launch",()=>assert.throws(()=>checkRotation({oldSessionId:"another",history:[row({ts:new Date(now-5000).toISOString()})],freeBytes:8*GiB,now}),/cooldown/));
-test("avoid low-memory rotation, leave old session intact",()=>assert.throws(()=>checkRotation({oldSessionId:"old",history:[],freeBytes:2*GiB,now}),/memory/));
-test("known idle and enough memory passes",()=>assert.doesNotThrow(()=>checkRotation({oldSessionId:"another",history:[row()],freeBytes:8*GiB,now})));
-const base={dispatchId:"ctx_a",runId:"r",workerState:"succeeded",dispatchStatus:"completed",terminalState:"reclaimable",resource:{ownerDispatchId:"ctx_a",ownershipState:"owned",releaseState:"reclaimable",autoReleaseAt:now-1},projection:{host:{kind:"local"},stage:{activity:"done"},liveness:{verdict:"live"}}};
-test("only proven settled owned local workers can be scheduled for release",()=>assert.deepEqual(safeReleaseIds([base,{...base,dispatchId:"ctx_b"},{...base,terminalState:"retained"},{...base,resource:{...base.resource,retainedReason:"user_requested"}},{...base,projection:{...base.projection,host:{kind:"remote"}}},{...base,projection:{...base.projection,stage:{activity:"working"}}},{...base,resource:{...base.resource,autoReleaseAt:now+1}}],"r",now),["ctx_a"]));
+import {
+  checkRotation,
+  safeReleaseIds,
+  takeoverPolicy,
+  validateHandoffPromptArg,
+  formatSingleLineHandoffPrompt,
+  assertSafeCliPrompt,
+  checkActiveRelayBeforeSpawn,
+  detectSilentRelayStall,
+} from "../src/handoff-guard.mjs";
+
+const GiB = 1024 ** 3;
+const now = 1700000000000;
+const row = (r = {}) => ({ ts: new Date(now - 60000).toISOString(), oldSessionId: "old", newSessionId: "new", ...r });
+
+test("avoid relaunch from an already handed-off source", () =>
+  assert.throws(() => checkRotation({ oldSessionId: "old", history: [row()], freeBytes: 8 * GiB, now }), /already handed off/));
+test("restarts with known successor never spawn duplicate", () =>
+  assert.throws(() => checkRotation({ oldSessionId: "old", history: [row({ newSessionId: null })], freeBytes: 8 * GiB, now }), /inspect before retrying/));
+test("avoid concurrent burst across runs after recent launch", () =>
+  assert.throws(() => checkRotation({ oldSessionId: "another", history: [row({ ts: new Date(now - 5000).toISOString() })], freeBytes: 8 * GiB, now }), /cooldown/));
+test("avoid low-memory rotation, leave old session intact", () =>
+  assert.throws(() => checkRotation({ oldSessionId: "old", history: [], freeBytes: 2 * GiB, now }), /memory/));
+test("known idle and enough memory passes", () =>
+  assert.doesNotThrow(() => checkRotation({ oldSessionId: "another", history: [row()], freeBytes: 8 * GiB, now })));
+
+const base = {
+  dispatchId: "ctx_a",
+  runId: "r",
+  workerState: "succeeded",
+  dispatchStatus: "completed",
+  terminalState: "reclaimable",
+  resource: { ownerDispatchId: "ctx_a", ownershipState: "owned", releaseState: "reclaimable", autoReleaseAt: now - 1 },
+  projection: { host: { kind: "local" }, stage: { activity: "done" }, liveness: { verdict: "live" } },
+};
+test("only proven settled owned local workers can be scheduled for release", () =>
+  assert.deepEqual(
+    safeReleaseIds(
+      [
+        base,
+        { ...base, dispatchId: "ctx_b" },
+        { ...base, terminalState: "retained" },
+        { ...base, resource: { ...base.resource, retainedReason: "user_requested" } },
+        { ...base, projection: { ...base.projection, host: { kind: "remote" } } },
+        { ...base, projection: { ...base.projection, stage: { activity: "working" } } },
+        { ...base, resource: { ...base.resource, autoReleaseAt: now + 1 } },
+      ],
+      "r",
+      now
+    ),
+    ["ctx_a"]
+  ));
+
 test("takeover instructions avoid persistent keep-open default and reusing live worker", () => {
   assert.match(takeoverPolicy, /--keep-open/);
   assert.match(takeoverPolicy, /Do not reuse a live worker/i);
   assert.doesNotMatch(takeoverPolicy, /[\u4e00-\u9fff]/);
+});
+
+// v1.2.0: Windows multiline prompt truncation guard
+test("validateHandoffPromptArg blocks multiline prompts on Windows or .cmd wrappers", () => {
+  const r1 = validateHandoffPromptArg("CRITICAL RULES:\nDo task 1", { platform: "win32" });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.reason, "windows_multiline_prompt_truncation");
+  assert.equal(r1.lineCount, 2);
+
+  const r2 = validateHandoffPromptArg("line1\r\nline2", { platform: "linux", wrapperPath: "tool.cmd" });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, "windows_multiline_prompt_truncation");
+
+  const r3 = validateHandoffPromptArg("single-line handoff prompt", { platform: "win32" });
+  assert.equal(r3.ok, true);
+
+  assert.throws(
+    () => assertSafeCliPrompt("HEADER:\nBODY", { platform: "win32" }),
+    /windows_multiline_prompt_truncation/
+  );
+});
+
+test("formatSingleLineHandoffPrompt collapses newlines and reports truncation", () => {
+  const out = formatSingleLineHandoffPrompt("Line 1\r\n  Line 2\nLine 3");
+  assert.equal(out.text, "Line 1 Line 2 Line 3");
+  assert.equal(out.truncated, false);
+
+  const capped = formatSingleLineHandoffPrompt("alpha beta gamma", { maxChars: 10 });
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.text, "alpha beta");
+});
+
+// v1.2.0: Duplicate-launch & silent-stall guard
+test("checkActiveRelayBeforeSpawn enforces account-switch grace window and blocks duplicates", () => {
+  const grace = checkActiveRelayBeforeSpawn({
+    sourceSessionId: "src-1",
+    lastAccountSwitchAt: now - 10_000,
+    accountSwitchGraceMs: 30_000,
+    now,
+  });
+  assert.equal(grace.allowed, false);
+  assert.equal(grace.reason, "account_switch_grace_window");
+  assert.equal(grace.waitMs, 20_000);
+
+  const dup = checkActiveRelayBeforeSpawn({
+    sourceSessionId: "src-1",
+    activeSessions: [{ id: "child-1", parentSessionId: "src-1", state: "working" }],
+    lastAccountSwitchAt: now - 60_000,
+    now,
+  });
+  assert.equal(dup.allowed, false);
+  assert.equal(dup.reason, "duplicate_active_relay");
+  assert.deepEqual(dup.existingSessionIds, ["child-1"]);
+
+  const respawn = checkActiveRelayBeforeSpawn({
+    sourceSessionId: "src-2",
+    activeSessions: [{ id: "auto-1", respawnReason: "usage-limit", state: "queued" }],
+    now,
+  });
+  assert.equal(respawn.allowed, false);
+  assert.equal(respawn.reason, "duplicate_active_relay");
+
+  const ok = checkActiveRelayBeforeSpawn({
+    sourceSessionId: "src-1",
+    activeSessions: [{ id: "old-1", parentSessionId: "src-1", state: "done" }],
+    lastAccountSwitchAt: now - 60_000,
+    now,
+  });
+  assert.equal(ok.allowed, true);
+});
+
+test("detectSilentRelayStall flags empty resume replies, missing markers, and working timeouts", () => {
+  assert.deepEqual(
+    detectSilentRelayStall({
+      state: "done",
+      lastUserMessage: "Continue where you left off. Retry with the same models.",
+      lastAssistantMessage: "",
+    }),
+    { stalled: true, reason: "empty_reply_after_resume" }
+  );
+
+  assert.deepEqual(
+    detectSilentRelayStall({
+      state: "idle",
+      lastAssistantMessage: "partial update without marker",
+      completionMarkers: ["DONE", "VERIFIED"],
+    }),
+    { stalled: true, reason: "missing_completion_marker" }
+  );
+
+  assert.deepEqual(
+    detectSilentRelayStall({
+      state: "working",
+      idleMs: 120_000,
+      stallThresholdMs: 60_000,
+    }),
+    { stalled: true, reason: "idle_timeout_while_working" }
+  );
+
+  assert.deepEqual(
+    detectSilentRelayStall({
+      state: "done",
+      lastUserMessage: "Continue where you left off.",
+      lastAssistantMessage: "All checks VERIFIED.",
+      completionMarkers: ["VERIFIED"],
+    }),
+    { stalled: false, reason: "ok" }
+  );
 });
