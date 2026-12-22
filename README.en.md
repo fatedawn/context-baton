@@ -12,13 +12,13 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#empirical-verification)
 
-[简体中文](./README.md) · [English](./README.en.md) · [Setup](./SETUP.md) · [Watch Window-Switch Demo (MP4)](./docs/context-baton-v121-window-switch.mp4)
+[简体中文](./README.md) · [English](./README.en.md) · [Setup](./SETUP.md)
 
 </div>
 
-[![context-baton v1.2.1 0-PII window-switch handoff demo](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
+![context-baton v1.2.1 0-PII window-switch handoff demo](./docs/context-baton-v121-window-switch.gif)
 
-<p align="center"><sub>20s 0-PII synthetic dual-pane demo (built from real <code>context-baton v1.2.1</code> CLI outputs, not a live Orca GUI capture) · <a href="./docs/context-baton-v121-window-switch.mp4">Play 1080p MP4 (451 KB)</a> · <a href="./docs/context-baton-demo.mp4">Prior 28s terminal walkthrough</a></sub></p>
+<p align="center"><sub>20s 0-PII dual-pane window-switch demo (synthesized from real CLI outputs)</sub></p>
 
 ## Verified Modeled Token Savings (`node scripts/bench-model.mjs`)
 
@@ -30,8 +30,6 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 | **Coordinator quota (9 turns)** | `6,435,200` (`6.44M`) | `207,000` (`0.21M`) | **-96.8%** |
 | **Worker execution (51 turns)** | `4,855,200` (`4.86M`) | `2,545,800` (`2.55M`, 2 rollovers) | **-47.6%** |
 | **Prompt cache 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **-55.2% at all rates** |
-
-![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
 ## One-Click Quickstart (`v1.3.1`)
 
@@ -116,8 +114,6 @@ context-baton check --json         # Classify terminal text from stdin or file
 context-baton redact               # Scrub secrets from stdin or file
 context-baton bench                # Reproducible modeled token-savings benchmark
 ```
-
-![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 ### T3 Code Adapter (`context-baton/adapters/t3-code`)
 

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 330" width="820" height="330" font-family="system-ui,-apple-system,'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',Segoe UI,sans-serif">
+<rect width="820" height="330" rx="14" fill="#0f172a"/>
+<text x="32" y="38" fill="#f8fafc" font-size="18" font-weight="700">context-baton：各层 Token 节省对比（60 轮任务估算模型）</text>
+<text x="32" y="60" fill="#94a3b8" font-size="12">可复现模型（node scripts/bench-model.mjs）· 基座 12K，每轮 +3.2K，90K 阈值切窗，6 段交接卡 3K</text>
+<text x="32" y="96" fill="#cbd5e1" font-size="12" font-weight="700">总输入 Token（单模型跑完 60 轮）</text>
+<text x="32" y="128" fill="#e2e8f0" font-size="13">单窗口（200K 上限）</text>
+<rect x="255" y="110" width="430" height="26" rx="6" fill="#ef4444"/>
+<text x="695" y="128" fill="#fca5a5" font-size="13" font-weight="700">6.44M</text>
+<text x="32" y="164" fill="#e2e8f0" font-size="13">90K 自动切窗（2 次）</text>
+<rect x="255" y="146" width="193" height="26" rx="6" fill="#38bdf8"/>
+<text x="458" y="164" fill="#7dd3fc" font-size="13" font-weight="700">2.88M（-55.2%）</text>
+<line x1="32" y1="194" x2="788" y2="194" stroke="#334155" stroke-width="1"/>
+<text x="32" y="218" fill="#cbd5e1" font-size="12" font-weight="700">分层节省（主控规划 + 子代理执行）</text>
+<text x="32" y="248" fill="#e2e8f0" font-size="13">主控配额（9 / 60 轮）</text>
+<rect x="255" y="230" width="14" height="24" rx="5" fill="#10b981"/>
+<text x="279" y="247" fill="#6ee7b7" font-size="13" font-weight="700">0.21M 对比 6.44M（高价配额 -96.8%）</text>
+<text x="32" y="284" fill="#e2e8f0" font-size="13">子代理（51 / 60 轮，不切窗）</text>
+<rect x="255" y="266" width="324" height="24" rx="5" fill="#f59e0b"/>
+<text x="589" y="283" fill="#fde68a" font-size="13" font-weight="700">4.86M</text>
+<text x="32" y="314" fill="#e2e8f0" font-size="13">子代理（51 / 60 轮，90K 切窗）</text>
+<rect x="255" y="296" width="170" height="24" rx="5" fill="#22c55e"/>
+<text x="435" y="313" fill="#86efac" font-size="13" font-weight="700">2.55M（子代理 -47.6%）</text>
+</svg>

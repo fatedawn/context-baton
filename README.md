@@ -12,13 +12,13 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#实证与快速开始)
 
-[简体中文](./README.md) · [English](./README.en.md) · [使用指南](./SETUP.md) · [观看切窗演示（MP4）](./docs/context-baton-v121-window-switch.mp4)
+[简体中文](./README.md) · [English](./README.en.md) · [使用指南](./SETUP.md)
 
 </div>
 
-[![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
+![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)
 
-<p align="center"><sub>20 秒 0-PII 合成双栏切窗演示（基于 <code>context-baton v1.2.1</code> 真实 CLI 输出构建，非 Orca 实时 GUI 录屏） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
+<p align="center"><sub>20 秒 0-PII 双栏切窗演示（基于真实 CLI 输出合成）</sub></p>
 
 ## 实测可复现的 Token 节省对比（估算模型）
 
@@ -30,8 +30,6 @@
 | **主控高价配额（9 轮规划/验收）** | `6,435,200`（`6.44M`） | `207,000`（`0.21M`） | **-96.8%** |
 | **子代理执行（51 轮）** | `4,855,200`（`4.86M`） | `2,545,800`（`2.55M`，2 次切窗） | **-47.6%** |
 | **Prompt Cache 命中率 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **均保持 -55.2%** |
-
-![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
 ## 小白一键启动（零配置，v1.3.1 新增）
 
@@ -54,7 +52,7 @@ npx --yes github:fatedawn/context-baton demo
 >
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
-![Token Savings by Layer](./docs/token-savings.svg)
+![各层 Token 节省对比](./docs/token-savings.zh-CN.svg)
 
 ## 支持的 CLI 与编排器
 
@@ -93,8 +91,6 @@ context-baton check --json         # 从 stdin 或文件判定终端会话状态
 context-baton redact               # 从 stdin 或文件脱敏敏感凭据
 context-baton bench                # 复现 Token 节省估算模型
 ```
-
-![context-baton animated terminal demo](./docs/demo.svg?v=2)
 
 ## T3 Code 接入示例
 
