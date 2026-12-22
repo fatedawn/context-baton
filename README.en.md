@@ -84,7 +84,7 @@ Open a fresh chat window and paste `.handoff/next.md` to continue with verified 
 | **Orca** | Tested & Supported | Core FSM + Guard + Git Snapshot | Primary upstream host ([issue #74696](https://github.com/stablyai/orca/issues/74696)) |
 | **T3 Code** | Tested & Supported | `context-baton/adapters/t3-code` | Thread normalization, rollover gating & atomic handoff |
 
-> Auto window-switching has **not** been tested on other CLIs (such as Codex CLI, Claude Code, Antigravity, or Gemini CLI); integrating them requires host support via the generic safe-argv hook interface.
+> `context-baton` is built and verified for **Orca** and **T3 Code**.
 
 ## Architecture / How It Works
 
@@ -96,7 +96,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-**Tested on [Orca](https://github.com/stablyai/orca)** and **T3 Code** (via `./src/adapters/t3-code.mjs`); other CLIs have not been tested for auto window-switching and require host integration via the generic hook interface.
+**Built and verified for [Orca](https://github.com/stablyai/orca)** and **T3 Code** (via `./src/adapters/t3-code.mjs`).
 
 > **Safe Idle Reap / Cleanup (optional, multi-window parallel runs):** After enabling PID-verified safe reaping (`verifyPidIdentity` checks PID, process name, start time, and command line), an example heavy Windows parallel-run cleanup reaped **17 stale `agy.exe` PIDs** (`18 -> 1`, **+3.33 GB** free RAM) and stopped **53 idle processes** (commit charge **85.4% -> 73.0%**, `-5.76 GiB`). Single-session users do not typically hit accumulated stale workers.
 

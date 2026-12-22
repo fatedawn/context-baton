@@ -61,7 +61,7 @@ npx --yes github:fatedawn/context-baton demo
 | **Orca** | 已实测支持 | Core FSM + Guard + Git 快照 | 主要生态宿主项目（[提案 #74696](https://github.com/stablyai/orca/issues/74696)） |
 | **T3 Code** | 已实测支持 | `context-baton/adapters/t3-code` | 线程归一化、切窗门禁与原子化交接落盘 |
 
-> 其他 CLI 工具（如 Codex CLI、Claude Code、Antigravity、Gemini CLI 等）的自动切窗**尚未实测**，如需接入需宿主通过通用 safe-argv 钩子接口自行驱动。
+> `context-baton` 专为 **Orca** 与 **T3 Code** 构建并通过实测验证。
 
 ## 实现原理
 
@@ -73,7 +73,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-**目前仅在 [Orca](https://github.com/stablyai/orca) 与 T3 Code 上完成实测**（通过 `src/adapters/t3-code.mjs` 适配器接入）；其他工具未实测自动切窗，需通过通用钩子接口对接。
+**专为 [Orca](https://github.com/stablyai/orca) 与 T3 Code 构建并通过实测验证**（通过 `src/adapters/t3-code.mjs` 适配器接入）。
 
 > **安全闲置回收 / 清理（可选，面向多窗口并行场景）：** 开启 PID 身份核验安全回收（`verifyPidIdentity` 同时校验 PID、进程名、启动时间与命令行）后，在 Windows 多窗口并行实测示例里回收了 **17 个闲置 `agy.exe`**（`18 -> 1`，释放 **+3.33 GB** 内存），并清理 **53 个闲置进程**（提交内存 **85.4% -> 73.0%**，`-5.76 GiB`）。单会话用户通常不会累积闲置 worker。
 
