@@ -242,3 +242,82 @@ test("watch blocks multiline CLI handoff prompt on Windows or .cmd wrapper", () 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("watch passes structured summary payload to rollover and archive hooks", () => {
+  const dir = mkTmpDir("cb-watch-summary-");
+  const hoDir = path.join(dir, ".handoff");
+  const pidInfo = { pid: 5151, name: "node.exe", createdAtMs: 1700000000000, cmdLine: "node worker.js" };
+  let rolloverSummary = null;
+  let archiveSummary = null;
+  try {
+    const res = runWatchTick({
+      session: {
+        sessionId: "s10",
+        title: "Refactor parser",
+        batonId: "baton-10",
+        generation: 2,
+        decisionCount: 4,
+        tokens: 94000,
+        output: IDLE_OUTPUT,
+      },
+      cwd: dir,
+      handoffDir: hoDir,
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      expectedPid: { ...pidInfo, cmdMustInclude: "worker.js" },
+      currentPid: pidInfo,
+      now: Date.parse("2026-12-22T01:00:00.000Z"),
+      onRollover: (_hoPath, summary) => {
+        rolloverSummary = { ...summary };
+        return { ok: true, supersededBy: "s11" };
+      },
+      archiveOld: (_sid, summary) => {
+        archiveSummary = { ...summary };
+        return { ok: true };
+      },
+    });
+    assert.equal(res.action, "rolled_over");
+    assert.equal(res.archived, true);
+    assert.equal(rolloverSummary.title, "Refactor parser");
+    assert.equal(rolloverSummary.batonId, "baton-10");
+    assert.equal(rolloverSummary.generation, 2);
+    assert.equal(rolloverSummary.decisionCount, 4);
+    assert.equal(rolloverSummary.archivedAt, null);
+    assert.equal(archiveSummary.supersededBy, "s11");
+    assert.equal(archiveSummary.handoffPath, res.handoffPath);
+    assert.equal(archiveSummary.archivedAt, "2026-12-22T01:00:00.000Z");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch blocks archiveOld when PID verification fails or is missing", () => {
+  const dir = mkTmpDir("cb-watch-pid-");
+  const hoDir = path.join(dir, ".handoff");
+  let archived = false;
+  try {
+    const res = runWatchTick({
+      session: { sessionId: "s11", tokens: 95000, output: IDLE_OUTPUT },
+      cwd: dir,
+      handoffDir: hoDir,
+      threshold: 90000,
+      apply: true,
+      freeRamBytes: 8 * GiB,
+      expectedPid: { pid: 1001, name: "node.exe", createdAtMs: 1700000000000 },
+      currentPid: { pid: 2002, name: "node.exe", createdAtMs: 1700000000000 },
+      onRollover: () => ({ ok: true }),
+      archiveOld: () => {
+        archived = true;
+        return { ok: true };
+      },
+    });
+    assert.equal(res.action, "rolled_over");
+    assert.equal(res.successorOk, true);
+    assert.equal(res.archived, false);
+    assert.match(res.archiveReason, /^PID_VERIFY_FAILED:/);
+    assert.equal(archived, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

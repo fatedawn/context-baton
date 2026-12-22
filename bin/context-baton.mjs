@@ -30,6 +30,7 @@ import {
   searchTranscript,
   addDecision,
   listDecisions,
+  listSessions,
   abortHandoff,
   reanchorFingerprint,
   runRelayStressTest,
@@ -55,6 +56,17 @@ function getFlagValue(args, name) {
   return args[idx + 1];
 }
 
+function getFlagValues(args, name) {
+  const values = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === name && i + 1 < args.length) {
+      values.push(args[i + 1]);
+      i++;
+    }
+  }
+  return values;
+}
+
 function printHelp() {
   console.log(`context-baton v${getVersion()} — Zero-dependency session-state gating, watcher & secret-scrubbed handoffs
 
@@ -69,6 +81,8 @@ Commands:
   guard-check       Check CLI prompt truncation, duplicate relay & silent-stall guards
   redact [file]     Scrub secrets from file or stdin
   baton <subcmd>    init | verify | status | prepare | ack | rollback | reanchor
+  history           List session succession chain (alias: session-list)
+  session-list      Read-only view of active & superseded sessions
   transcript-add    Redacted incremental user transcript archive
   transcript-search Search archived user transcript snippets within a strict budget
   decision-add      Append or update a discussion/decision ledger entry
@@ -85,6 +99,7 @@ Trusted state options:
   transcript-search --query <literal> [--session <id>] [--limit N] [--max-chars N] [--max-tokens N]
   decision-add --topic <text> --status Decided|Deferred|Rejected [--source <anchor>] [--session <id>] [--notes <text>]
   decision-list [--status <status>] [--topic <substring>] [--session <id>]
+  history [--cwd <dir>] [--scope <name>] [--query <text>] [--json]
   baton prepare --generation N --to-session <id> [--timeout-ms N] [--input <file>]
   baton verify [--accept-branch-change] [--accept-worktree-move] [--allow-dirty]
   abort-handoff [--reason <text>] [--timeout-ms <minimum age>] [--force]
@@ -100,6 +115,12 @@ Watch Options:
   --interval <ms>       Poll interval in milliseconds (default: 30000)
   --once                Evaluate once and exit (cron / Task Scheduler friendly)
   --apply               Enable writes & hooks (dry-run safe by default)
+  --on-rollover-cmd <bin>   Optional successor-launch executable (safe argv, no shell)
+  --on-rollover-arg <arg>   Repeatable extra argument for --on-rollover-cmd
+  --archive-old-cmd <bin>   Optional old-session archive executable (safe argv, PID-gated)
+  --archive-old-arg <arg>   Repeatable extra argument for --archive-old-cmd
+  --expected-pid-file <f>   JSON file describing expected PID identity for archive gate
+  --current-pid-file <f>    JSON file describing live PID identity for archive gate
   --active-sessions <f> JSON file with active session list for duplicate-launch guard
   --last-account-switch <iso> Timestamp of last account switch for grace-window guard
   --stall-threshold-ms <ms>   Idle threshold while working for silent-stall guard
@@ -372,6 +393,56 @@ function runLedger(cmd, args) {
   console.log(JSON.stringify(result, null, 2));
 }
 
+function runHistory(args) {
+  const { repoRoot, scope } = stateOptions(args);
+  const queryRaw = getFlagValue(args, "--query");
+  const query = queryRaw ? queryRaw.trim().toLowerCase() : "";
+  const jsonFlag = args.includes("--json");
+  const rows = listSessions(repoRoot, { scope })
+    .map((rec) => ({
+      session_id: rec.session_id,
+      state: rec.state,
+      generation: rec.generation,
+      baton_id: rec.baton_id,
+      superseded_by: rec.superseded_by ?? null,
+      superseded_at: rec.superseded_at ?? null,
+      archive_path: rec.archive_path ?? null,
+      snapshot_sha256: rec.snapshot_sha256 ?? null,
+    }))
+    .sort((a, b) => (a.generation - b.generation) || a.session_id.localeCompare(b.session_id))
+    .filter((rec) => {
+      if (!query) return true;
+      const hay = [
+        rec.session_id,
+        rec.state,
+        rec.baton_id,
+        rec.superseded_by?.session_id ?? "",
+        rec.archive_path ?? "",
+        rec.snapshot_sha256 ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(query);
+    });
+
+  if (jsonFlag) {
+    console.log(JSON.stringify({ ok: true, count: rows.length, query: queryRaw ?? null, sessions: rows }, null, 2));
+    return;
+  }
+  if (rows.length === 0) {
+    console.log(query ? `No sessions matching "${queryRaw}".` : "No sessions recorded.");
+    return;
+  }
+  for (const r of rows) {
+    const next = r.superseded_by ? `${r.superseded_by.session_id} (gen ${r.superseded_by.generation})` : "-";
+    const archive = r.archive_path ?? "-";
+    const sha = r.snapshot_sha256 ? r.snapshot_sha256.slice(0, 12) : "-";
+    console.log(
+      `gen=${r.generation} session_id=${r.session_id} state=${r.state} superseded_by=${next} archive_path=${archive} snapshot_sha256=${sha}`
+    );
+  }
+}
+
 function runStress(args) {
   stateOptions(args);
   const result = runRelayStressTest({ rounds: numberOption(args, "--rounds") });
@@ -401,6 +472,16 @@ async function runWatch(args) {
   const handoffPrompt = getFlagValue(args, "--prompt");
   const wrapperPath = getFlagValue(args, "--wrapper") || "";
   const platform = getFlagValue(args, "--platform") || process.platform;
+  const onRolloverCmd = getFlagValue(args, "--on-rollover-cmd");
+  const onRolloverArgs = getFlagValues(args, "--on-rollover-arg");
+  const archiveOldCmd = getFlagValue(args, "--archive-old-cmd");
+  const archiveOldArgs = getFlagValues(args, "--archive-old-arg");
+  const expectedPidFile = getFlagValue(args, "--expected-pid-file");
+  const currentPidFile = getFlagValue(args, "--current-pid-file");
+  const onRollover = onRolloverCmd ? [onRolloverCmd, ...onRolloverArgs] : null;
+  const archiveOld = archiveOldCmd ? [archiveOldCmd, ...archiveOldArgs] : null;
+  const expectedPid = expectedPidFile ? JSON.parse(readInput(expectedPidFile)) : null;
+  const currentPid = currentPidFile ? JSON.parse(readInput(currentPidFile)) : null;
 
   if (!statusFile && !transcriptFile) {
     console.error("watch requires --status <file> or --transcript <file>.");
@@ -416,6 +497,10 @@ async function runWatch(args) {
     intervalMs,
     once,
     apply,
+    onRollover,
+    archiveOld,
+    expectedPid,
+    currentPid,
     activeSessions: Array.isArray(activeSessions) ? activeSessions : [],
     lastAccountSwitchAt,
     stallThresholdMs,
@@ -509,11 +594,12 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   runCheck(rest);
 } else if (cmd === "guard-check") {
   runGuardCheck(rest);
-} else if (["redact", "baton", "transcript-add", "transcript-search", "decision-add", "decision-list",
+} else if (["redact", "baton", "history", "session-list", "transcript-add", "transcript-search", "decision-add", "decision-list",
             "abort-handoff", "reanchor", "stress"].includes(cmd)) {
   try {
     if (cmd === "redact") runRedact(rest);
     else if (cmd === "baton") runBaton(rest);
+    else if (cmd === "history" || cmd === "session-list") runHistory(rest);
     else if (cmd === "abort-handoff" || cmd === "reanchor") runBaton([cmd, ...rest]);
     else if (cmd === "stress") runStress(rest);
     else runLedger(cmd, rest);

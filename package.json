@@ -43,7 +43,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check bin/context-baton.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/session-start-hook.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs && node --check scripts/session-start-hook.mjs"
+    "check": "node --check bin/context-baton.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/session-start-hook.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs && node --check scripts/session-start-hook.mjs && node --check scripts/orca-archive-adapter.example.mjs"
   },
   "keywords": [
     "agent-orchestration",

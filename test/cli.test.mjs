@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { initTrustedState, prepareHandoff, ackHandoff, collectRepoBinding } from "../src/trusted-core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.resolve(__dirname, "..", "bin", "context-baton.mjs");
@@ -23,6 +26,10 @@ test("CLI --help prints usage and guarantees", () => {
   assert.match(out, /snapshot/);
   assert.match(out, /check/);
   assert.match(out, /guard-check/);
+  assert.match(out, /history/);
+  assert.match(out, /session-list/);
+  assert.match(out, /--on-rollover-cmd/);
+  assert.match(out, /--archive-old-cmd/);
   assert.match(out, /redact/);
   assert.match(out, /bench/);
   assert.match(out, /auth\.json/);
@@ -111,4 +118,201 @@ test("CLI guard-check blocks multiline Windows prompts and flags silent stalls",
   const stalled = JSON.parse(stallOut);
   assert.equal(stalled.ok, false);
   assert.equal(stalled.checks.silentStall.reason, "empty_reply_after_resume");
+});
+
+test("CLI watch hook flags are dry-run safe by default, pass summary payload, and enforce PID gate", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cb-cli-watch-"));
+  try {
+    const statusPath = path.join(dir, "status.json");
+    const hoDir = path.join(dir, ".handoff");
+    const logPath = path.join(dir, "hook.log.jsonl");
+    const adapterPath = path.join(dir, "adapter.mjs");
+    const expectedPidPath = path.join(dir, "expected-pid.json");
+    const currentPidPath = path.join(dir, "current-pid.json");
+    const wrongPidPath = path.join(dir, "wrong-pid.json");
+    const pid = { pid: 7777, name: "node.exe", createdAtMs: 1700000000000, cmdLine: "node worker.js" };
+
+    fs.writeFileSync(
+      statusPath,
+      JSON.stringify({
+        sessionId: "sess-a",
+        title: "Sidebar cleanup",
+        batonId: "baton-a",
+        generation: 1,
+        decisionCount: 3,
+        tokens: 95000,
+        output: "assistant: Done.\n──────────\n› \n──────────\n",
+      })
+    );
+    fs.writeFileSync(expectedPidPath, JSON.stringify({ ...pid, cmdMustInclude: "worker.js" }));
+    fs.writeFileSync(currentPidPath, JSON.stringify(pid));
+    fs.writeFileSync(wrongPidPath, JSON.stringify({ ...pid, pid: 8888 }));
+    fs.writeFileSync(
+      adapterPath,
+      [
+        "import fs from 'node:fs';",
+        "const [,, mode, target] = process.argv;",
+        "const summary = JSON.parse(process.env.CONTEXT_BATON_SUMMARY || '{}');",
+        `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ mode, target, summary }) + '\\n');`,
+        "if (mode === 'rollover') process.stdout.write(JSON.stringify({ ok: true, supersededBy: 'sess-b' }));",
+      ].join("\n")
+    );
+
+    // Dry-run default does not invoke hooks or write handoff
+    const dryOut = runCli([
+      "watch",
+      "--status", statusPath,
+      "--cwd", dir,
+      "--handoff-dir", hoDir,
+      "--once",
+      "--json",
+      "--on-rollover-cmd", process.execPath,
+      "--on-rollover-arg", adapterPath,
+      "--on-rollover-arg", "rollover",
+      "--archive-old-cmd", process.execPath,
+      "--archive-old-arg", adapterPath,
+      "--archive-old-arg", "archive",
+      "--expected-pid-file", expectedPidPath,
+      "--current-pid-file", currentPidPath,
+    ]);
+    assert.equal(JSON.parse(dryOut).action, "would_rollover");
+    assert.equal(fs.existsSync(logPath), false);
+    assert.equal(fs.existsSync(hoDir), false);
+
+    // Mismatched PID blocks archive-old hook
+    const mismatchOut = runCli([
+      "watch",
+      "--status", statusPath,
+      "--cwd", dir,
+      "--handoff-dir", hoDir,
+      "--once",
+      "--apply",
+      "--json",
+      "--on-rollover-cmd", process.execPath,
+      "--on-rollover-arg", adapterPath,
+      "--on-rollover-arg", "rollover",
+      "--archive-old-cmd", process.execPath,
+      "--archive-old-arg", adapterPath,
+      "--archive-old-arg", "archive",
+      "--expected-pid-file", expectedPidPath,
+      "--current-pid-file", wrongPidPath,
+    ]);
+    const mismatch = JSON.parse(mismatchOut);
+    assert.equal(mismatch.successorOk, true);
+    assert.equal(mismatch.archived, false);
+    assert.match(mismatch.archiveReason, /^PID_VERIFY_FAILED:/);
+
+    // Matching PID runs archive-old hook with summary payload
+    fs.rmSync(logPath, { force: true });
+    const applyOut = runCli([
+      "watch",
+      "--status", statusPath,
+      "--cwd", dir,
+      "--handoff-dir", hoDir,
+      "--once",
+      "--apply",
+      "--json",
+      "--on-rollover-cmd", process.execPath,
+      "--on-rollover-arg", adapterPath,
+      "--on-rollover-arg", "rollover",
+      "--archive-old-cmd", process.execPath,
+      "--archive-old-arg", adapterPath,
+      "--archive-old-arg", "archive",
+      "--expected-pid-file", expectedPidPath,
+      "--current-pid-file", currentPidPath,
+    ]);
+    const applied = JSON.parse(applyOut);
+    assert.equal(applied.action, "rolled_over");
+    assert.equal(applied.archived, true);
+    const events = fs
+      .readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(events.length, 2);
+    assert.equal(events[0].mode, "rollover");
+    assert.equal(events[1].mode, "archive");
+    assert.equal(events[1].target, "sess-a");
+    assert.equal(events[1].summary.title, "Sidebar cleanup");
+    assert.equal(events[1].summary.supersededBy, "sess-b");
+    assert.equal(events[1].summary.batonId, "baton-a");
+    assert.equal(events[1].summary.generation, 1);
+    assert.equal(events[1].summary.decisionCount, 3);
+    assert.equal(typeof events[1].summary.archivedAt, "string");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI history and session-list print succession chain with --query filtering", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cb-cli-history-"));
+  const sections = {
+    hard_constraints: ["Zero runtime dependencies (Node.js built-ins only)."],
+    verified: [
+      {
+        claim: "History chain fixture initialized",
+        evidence: {
+          type: "test",
+          ref: "cli.test.mjs",
+          summary: "Fixture ready",
+        },
+      },
+    ],
+    failed_attempts: [],
+    next_step: "Verify read-only history CLI output",
+  };
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir, stdio: "ignore" });
+    fs.writeFileSync(path.join(dir, "README.md"), "# fixture\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+
+    const initRes = initTrustedState({
+      repoRoot: dir,
+      sessionId: "sess-gen1",
+      batonId: "baton-1",
+      prdContent: "PRD v1",
+      prdVersion: "1.0.0",
+      sections,
+      requireCleanWorktree: true,
+    });
+    const prep = prepareHandoff({
+      repoRoot: dir,
+      expectedGeneration: initRes.owner.generation,
+      fromBinding: initRes.owner.binding,
+      toSessionId: "sess-gen2",
+      newBatonId: "baton-2",
+      sections,
+      requireCleanWorktree: true,
+    });
+    const live = collectRepoBinding(dir, { session_id: "sess-gen2", baton_id: "baton-2" });
+    ackHandoff({
+      repoRoot: dir,
+      batonId: prep.pending.baton_id,
+      generation: prep.pending.generation,
+      prdHash: initRes.owner.prd_hash,
+      toBinding: live.binding,
+      requireCleanWorktree: true,
+    });
+
+    const jsonOut = JSON.parse(runCli(["history", "--cwd", dir, "--json"]));
+    assert.equal(jsonOut.ok, true);
+    assert.equal(jsonOut.count, 2);
+    assert.equal(jsonOut.sessions[0].session_id, "sess-gen1");
+    assert.equal(jsonOut.sessions[0].state, "superseded");
+    assert.equal(jsonOut.sessions[0].superseded_by.session_id, "sess-gen2");
+    assert.equal(typeof jsonOut.sessions[0].archive_path, "string");
+    assert.equal(jsonOut.sessions[1].session_id, "sess-gen2");
+    assert.equal(jsonOut.sessions[1].state, "active");
+
+    const filteredOut = runCli(["session-list", "--cwd", dir, "--query", "superseded"]);
+    assert.match(filteredOut, /session_id=sess-gen1/);
+    assert.match(filteredOut, /state=superseded/);
+    assert.match(filteredOut, /superseded_by=sess-gen2 \(gen 2\)/);
+    assert.doesNotMatch(filteredOut, /session_id=sess-gen2 state=active/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
