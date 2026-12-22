@@ -16,6 +16,10 @@
 
 </div>
 
+[![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
+
+<p align="center"><sub>20 秒 0-PII 合成双栏切窗演示（基于 <code>context-baton v1.2.1</code> 真实 CLI 输出构建，非 Orca 实时 GUI 录屏） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
+
 ![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
 ## 一行命令体验
@@ -23,10 +27,6 @@
 ```bash
 npx --yes github:fatedawn/context-baton demo
 ```
-
-[![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
-
-<p align="center"><sub>20 秒 0-PII 合成双栏切窗演示（基于 <code>context-baton v1.2.1</code> 真实 CLI 输出构建，非 Orca 实时 GUI 录屏） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
 
 > **小白友好默认：** 快速开始与 Orca 预设默认**开启**安全自动归档/导出（始终经过 `verifyPidIdentity` 核验且仅导出脱敏文本）。如需关闭，加 `--no-auto-archive` 或设置 `CONTEXT_BATON_AUTO_ARCHIVE=0`。
 >

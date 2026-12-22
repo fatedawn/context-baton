@@ -65,8 +65,6 @@ Open a fresh chat window and paste `.handoff/next.md` to continue with verified 
 
 > **0-PII / Redaction tip:** `redact` scrubs common secret patterns (API keys, Bearer tokens, JWTs, PEM blocks, URL credentials, and common token prefixes) locally with **0** outbound network calls. Always review handoff files before sharing externally, and store them outside tracked commits (or in `.gitignore`).
 
-![context-baton clean session rollover demo](./docs/rollover-demo.gif)
-
 > **What it never touches:** Never touches `auth.json` or provider credentials · **0** outbound network calls · Never kills live processes by default · **0** runtime dependencies.
 
 ## TL;DR (Conclusion First)
