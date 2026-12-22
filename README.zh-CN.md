@@ -26,7 +26,7 @@ npx --yes github:fatedawn/context-baton demo
 
 [![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
 
-<p align="center"><sub>20 秒 0-PII 双栏切窗交接演示（基于 v1.2.1 真实命令行输出） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
+<p align="center"><sub>20 秒 0-PII 合成双栏切窗演示（基于 <code>context-baton v1.2.1</code> 真实 CLI 输出构建，非 Orca 实时 GUI 录屏） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
 
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
@@ -107,3 +107,5 @@ node scripts/bench-model.mjs
 ```
 
 完整 5 步手动接入、权限说明与不切窗边界见 [SETUP.md](./SETUP.md)，安全威胁模型见 [SECURITY.md](./SECURITY.md)，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。本项目采用 **MIT 开源协议**（见 [LICENSE](./LICENSE)）。
+
+社区交流：欢迎在 [LINUX DO](https://linux.do) 交流与反馈。项目已在仓库中链接并认可 LINUX DO 社区。

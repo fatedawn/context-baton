@@ -18,7 +18,7 @@
 
 [![context-baton v1.2.1 0-PII window-switch handoff demo](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
 
-<p align="center"><sub>20s 0-PII window-switch handoff demo (real v1.2.1 CLI output) · <a href="./docs/context-baton-v121-window-switch.mp4">Play 1080p MP4 (451 KB)</a> · <a href="./docs/context-baton-demo.mp4">Prior 28s terminal walkthrough</a></sub></p>
+<p align="center"><sub>20s 0-PII synthetic dual-pane demo (built from real <code>context-baton v1.2.1</code> CLI outputs, not a live Orca GUI capture) · <a href="./docs/context-baton-v121-window-switch.mp4">Play 1080p MP4 (451 KB)</a> · <a href="./docs/context-baton-demo.mp4">Prior 28s terminal walkthrough</a></sub></p>
 
 ![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
@@ -146,3 +146,5 @@ node scripts/bench-model.mjs
 ```
 
 Licensed under [MIT](./LICENSE). See [SETUP.md](./SETUP.md) for setup, permissions & FAQ, [DESIGN_V1.1.md](./DESIGN_V1.1.md) for the v1.1 reliability & anti-drift design, [SECURITY.md](./SECURITY.md) for our threat model, and [CHANGELOG.md](./CHANGELOG.md) for release notes.
+
+Community: Discuss and share feedback on [LINUX DO](https://linux.do) — this project links to and acknowledges the LINUX DO community.
