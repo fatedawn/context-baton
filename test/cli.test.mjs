@@ -20,8 +20,8 @@ function runCli(args, input) {
 
 test("CLI --help prints usage and guarantees", () => {
   const out = runCli(["--help"]);
-  assert.equal(runCli(["--version"]).trim(), "1.3.0");
-  assert.match(out, /context-baton v1\.3\.0/);
+  assert.equal(runCli(["--version"]).trim(), "1.3.1");
+  assert.match(out, /context-baton v1\.3\.1/);
   assert.match(out, /demo/);
   assert.match(out, /snapshot/);
   assert.match(out, /check/);

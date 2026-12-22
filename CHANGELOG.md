@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-22
+
+### Added
+- **Beginner one-click launchers**: added `start-windows.cmd` and `start-linux.sh` at repo root with safe auto-archive/export ON by default (`CONTEXT_BATON_AUTO_ARCHIVE=1`) and a friendly one-line notice explaining how to disable (`--no-auto-archive` / `CONTEXT_BATON_AUTO_ARCHIVE=0`).
+
+### Changed
+- **Chinese-first `README.md` for LINUX DO launch**: moved full English documentation to `README.en.md`, kept `README.zh-CN.md` as a compatibility pointer, put the verified `bench-model.mjs` token-savings comparison table near the top of both READMEs, and ensured the v1.2.1 dual-pane demo GIF leads both pages.
+
 ## [1.3.0] - 2026-12-22
 
 ### Added
