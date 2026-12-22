@@ -12,13 +12,13 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-95%20passed-success.svg)](#empirical-verification)
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md) · [Watch Full Demo (MP4)](./docs/context-baton-demo.mp4)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md) · [Watch Window-Switch Demo (MP4)](./docs/context-baton-v121-window-switch.mp4)
 
 </div>
 
-[![context-baton 0-PII live demo preview](./docs/context-baton-demo-preview.gif)](./docs/context-baton-demo.mp4)
+[![context-baton v1.2.1 0-PII window-switch handoff demo](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
 
-<p align="center"><sub>28s real 0-PII terminal walkthrough · <a href="./docs/context-baton-demo.mp4">Download / play 1080p MP4 (3.86 MB)</a></sub></p>
+<p align="center"><sub>20s 0-PII window-switch handoff demo (real v1.2.1 CLI output) · <a href="./docs/context-baton-v121-window-switch.mp4">Play 1080p MP4 (451 KB)</a> · <a href="./docs/context-baton-demo.mp4">Prior 28s terminal walkthrough</a></sub></p>
 
 ![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 

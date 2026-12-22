@@ -12,7 +12,7 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-95%20passed-success.svg)](#实证与快速开始)
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [Setup](./SETUP.md) · [观看切窗演示（MP4）](./docs/context-baton-v121-window-switch.mp4)
 
 </div>
 
@@ -24,7 +24,9 @@
 npx --yes github:fatedawn/context-baton demo
 ```
 
-![context-baton clean session rollover demo](./docs/rollover-demo.gif)
+[![context-baton v1.2.1 0-PII 切窗交接演示](./docs/context-baton-v121-window-switch.gif)](./docs/context-baton-v121-window-switch.mp4)
+
+<p align="center"><sub>20 秒 0-PII 双栏切窗交接演示（基于 v1.2.1 真实命令行输出） · <a href="./docs/context-baton-v121-window-switch.mp4">播放 1080p MP4（451 KB）</a> · <a href="./docs/context-baton-demo.mp4">旧版 28 秒终端演示</a></sub></p>
 
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
