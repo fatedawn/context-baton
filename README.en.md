@@ -52,7 +52,7 @@ npx --yes github:fatedawn/context-baton demo
 >
 > **What it never touches:** Never touches `auth.json` or provider credentials · **0** outbound network calls · Never kills live processes by default · **0** runtime dependencies.
 
-### 1. Automated New-Session Relay (Orca / Claude Code CLI / Codex CLI)
+### 1. Automated New-Session Relay (Orca / Generic Host Hooks)
 
 ```bash
 # 1) Gate on terminal output (fails closed: only IDLE/COMPLETED allow rollover)
@@ -77,16 +77,14 @@ Open a fresh chat window and paste `.handoff/next.md` to continue with verified 
 
 ![Token Savings by Layer](./docs/token-savings.svg)
 
-## Supported CLIs & Orchestrators
+## Tested & Supported Hosts
 
 | Tool / Host | Status | Adapter / Integration | Note |
 |---|---|---|---|
-| **Orca** | Supported | Core FSM + Guard + Git Snapshot | Primary upstream host ([issue #74696](https://github.com/stablyai/orca/issues/74696)) |
-| **T3 Code** | Supported | `context-baton/adapters/t3-code` | Thread normalization, rollover gating & atomic handoff |
-| **Codex CLI** | Compatible | `check` / `snapshot` / `redact` CLI | Detects spinner, `esc to interrupt`, and idle prompts |
-| **Claude Code** | Compatible | `check` / `snapshot` / `redact` CLI | Detects active indicators and `❯` / boxed prompts |
-| **Antigravity** | Compatible | Core Guard + `verifyPidIdentity` | Verified stale `agy.exe` PID-identity cleanup on Windows |
-| **Generic CLI** | Compatible | `session-fsm` + `bin/context-baton.mjs` | Fail-closed `UNKNOWN` on unrecognized output |
+| **Orca** | Tested & Supported | Core FSM + Guard + Git Snapshot | Primary upstream host ([issue #74696](https://github.com/stablyai/orca/issues/74696)) |
+| **T3 Code** | Tested & Supported | `context-baton/adapters/t3-code` | Thread normalization, rollover gating & atomic handoff |
+
+> Auto window-switching has **not** been tested on other CLIs (such as Codex CLI, Claude Code, Antigravity, or Gemini CLI); integrating them requires host support via the generic safe-argv hook interface.
 
 ## Architecture / How It Works
 
@@ -98,7 +96,7 @@ Live session -> session-fsm (IDLE/COMPLETED gate) -> collectGitSnapshot (0-tok)
             -> verifyPidIdentity (name + startTime + cmdLine) -> safe reap
 ```
 
-**Built for [Orca](https://github.com/stablyai/orca)** and **T3 Code** via `./src/adapters/t3-code.mjs`, and compatible with any multi-agent CLI.
+**Tested on [Orca](https://github.com/stablyai/orca)** and **T3 Code** (via `./src/adapters/t3-code.mjs`); other CLIs have not been tested for auto window-switching and require host integration via the generic hook interface.
 
 > **Safe Idle Reap / Cleanup (optional, multi-window parallel runs):** After enabling PID-verified safe reaping (`verifyPidIdentity` checks PID, process name, start time, and command line), an example heavy Windows parallel-run cleanup reaped **17 stale `agy.exe` PIDs** (`18 -> 1`, **+3.33 GB** free RAM) and stopped **53 idle processes** (commit charge **85.4% -> 73.0%**, `-5.76 GiB`). Single-session users do not typically hit accumulated stale workers.
 
