@@ -1,6 +1,6 @@
 {
   "name": "context-baton",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Cut AI coding token burn by 55%-97% without losing context. Smart, zero-dependency session rollover, auto-watcher & safe archive for Orca & T3 Code.",
   "type": "module",
   "license": "MIT",

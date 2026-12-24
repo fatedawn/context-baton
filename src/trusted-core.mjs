@@ -542,7 +542,7 @@ export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton
       const stdout = execFileSync("git", args, {
         cwd: targetCwd,
         encoding: "utf8",
-        timeout: 5000,
+        timeout: 15000,
         stdio: ["ignore", "pipe", "pipe"],
       });
       return {

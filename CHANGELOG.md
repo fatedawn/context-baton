@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-24
+
+### Added
+- **Model-aware default rollover thresholds**: `watch` (plus `--model` / `--driver` CLI flags) and `evaluateT3Rollover` (`src/adapters/t3-code.mjs`) now resolve default rollover thresholds automatically via `resolveRolloverThreshold`: `200,000` tokens by default and `400,000` tokens for AGY/Antigravity/`gemini-*` models, while honoring explicit `--threshold` overrides.
+- **Orca rollover hook (`scripts/orca-rollover-hook.mjs`)**: zero-dependency hook supporting `on-rollover` and `archive-old` with `--dry-run`, strict protection against touching active (`running`/`streaming`) or protected sessions, and exact session-ID matching.
+- **Opt-in Chinese project display-name maintenance**: `--rename-project` (or `CONTEXT_BATON_RENAME_PROJECT=1`, disabled by default) maintains Orca project `displayName` with Chinese labels and role tags (`[主]/[副]/[备用]/[通用]`) without modifying physical disk paths.
+
+### Fixed
+- **Archive hook stdout JSON parsing & Chinese rollover naming**: `src/watch.mjs` now parses JSON `{ ok, skipped, reason }` from archive hook stdout, and `scripts/orca-rollover-hook.mjs` generates clean Chinese rollover session names without duplicate prefixes.
+- **Windows Git subprocess timeout resilience**: raised the per-command Git timeout in `collectRepoBinding` (`src/trusted-core.mjs`) from `5s` to `15s` to avoid false `FINGERPRINT_INVALID` / `NOT_A_GIT_REPO` failures under heavy Windows I/O load without weakening any verification check.
+
+### Changed
+- **Documentation & visual polish**: replaced the top demo GIF with a real isolated Orca split-pane capture (`docs/context-baton-v131-real.gif`), added localized Chinese hero visuals (`docs/hero-relay.zh-CN.jpg`, `docs/token-savings.zh-CN.svg`), and scoped tested host claims strictly to Orca and T3 Code.
+
 ## [1.3.1] - 2026-12-22
 
 ### Added

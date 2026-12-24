@@ -7,7 +7,7 @@
 *让 Orca 与 T3 Code 的长任务一直保持轻量高速，在上下文膨胀前自动安全切窗并交接。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.3.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#实证与快速开始)
@@ -33,7 +33,18 @@
 
 ![context-baton 如何省下 55%–97% AI 编程 Token](./docs/hero-relay.zh-CN.jpg)
 
-## 小白一键启动（零配置，v1.3.1 新增）
+## v1.4.0 更新亮点
+
+自 `v1.3.1` 以来（含 8 个提交与本版稳定性修复）的核心更新：
+
+- **按模型自动解析切窗阈值**：`watch`（新增 `--model` / `--driver`）与 T3 Code 适配器内置 `resolveRolloverThreshold`，默认 `200,000` tokens，AGY / Antigravity / `gemini-*` 模型默认 `400,000` tokens；显式传入 `--threshold` 时仍优先采用用户值。
+- **真实 Orca 切窗钩子（`scripts/orca-rollover-hook.mjs`）**：零依赖支持 `on-rollover` 与 `archive-old`，提供 `--dry-run`、活跃会话（`running`/`streaming`）与受保护会话强门禁、精确会话 ID 匹配。
+- **中文切窗命名与归档结果解析**：`src/watch.mjs` 解析归档钩子 stdout 返回的 JSON `{ ok, skipped, reason }`，钩子生成无重复前缀的中文接力会话命名。
+- **可选中文项目显示名维护**：新增默认关闭的 `--rename-project`（或 `CONTEXT_BATON_RENAME_PROJECT=1`），仅维护 Orca 项目显示名与角色标签（`[主]/[副]/[备用]/[通用]`），不改动磁盘物理路径。
+- **双语文档与演示更新**：顶部替换为真实隔离 Orca 分屏录屏 GIF，补充中文化 `hero-relay.zh-CN.jpg` 与 `token-savings.zh-CN.svg`，并将已实测宿主范围严格收口为 **Orca** 与 **T3 Code**。
+- **Windows Git 绑定超时加固**：将 `collectRepoBinding` 单次 Git 命令超时从 `5s` 调整为 `15s`，减少高负载下的误报超时，不削弱任何校验逻辑。
+
+## 小白一键启动（零配置）
 
 Clone 或解压仓库后，不用记任何参数，直接双击或运行启动脚本即可体验：
 

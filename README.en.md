@@ -7,7 +7,7 @@
 *Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.3.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#empirical-verification)
@@ -33,7 +33,18 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 
 ![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
 
-## One-Click Quickstart (`v1.3.1`)
+## What's New in v1.4.0
+
+Key changes across the 8 commits since `v1.3.1` plus a Windows Git timeout hardening fix:
+
+- **Model-aware default rollover thresholds**: `watch` (new `--model` and `--driver` flags) and the T3 Code adapter now use `resolveRolloverThreshold` — `200,000` tokens by default and `400,000` tokens for AGY/Antigravity/`gemini-*` models, while preserving explicit `--threshold` overrides.
+- **Real Orca rollover hook (`scripts/orca-rollover-hook.mjs`)**: zero-dependency `on-rollover` and `archive-old` hook with `--dry-run`, strict protection for active (`running`/`streaming`) and protected sessions, and exact session-ID matching.
+- **Archive JSON parsing & Chinese rollover naming**: `src/watch.mjs` parses `{ ok, skipped, reason }` JSON from archive hook stdout, and `scripts/orca-rollover-hook.mjs` generates clean Chinese rollover titles without stacked prefixes.
+- **Opt-in Chinese project display-name maintenance**: `--rename-project` (or `CONTEXT_BATON_RENAME_PROJECT=1`, OFF by default) updates Orca project display names with role tags (`[主]/[副]/[备用]/[通用]`) without touching physical disk paths.
+- **Docs & demo refresh**: replaced the top demo GIF with a real isolated Orca split-pane capture, added localized Chinese visuals (`docs/hero-relay.zh-CN.jpg`, `docs/token-savings.zh-CN.svg`), and scoped tested host claims strictly to **Orca** and **T3 Code**.
+- **Windows Git binding timeout hardening**: raised the per-command Git timeout in `collectRepoBinding` from `5s` to `15s` to prevent false `FINGERPRINT_INVALID` / `NOT_A_GIT_REPO` failures under heavy Windows load without weakening any verification check.
+
+## One-Click Quickstart
 
 Run with zero flag wrangling using the root launchers, or invoke directly via `npx`:
 
