@@ -480,8 +480,26 @@ export function runWatchTick({
           const aRes = typeof archiveOld === "function"
             ? runCommandSpec(archiveOld, [sessionId, summaryBase], effectiveCwd)
             : runCommandSpec(archiveOld, [sessionId, JSON.stringify(summaryBase)], effectiveCwd, archiveEnv);
-          archived = aRes && typeof aRes === "object" ? aRes.ok !== false : Boolean(aRes);
-          archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
+          if (aRes && typeof aRes === "object") {
+            let parsedOut = null;
+            if (typeof aRes.stdout === "string" && aRes.stdout.trim()) {
+              try {
+                parsedOut = JSON.parse(aRes.stdout.trim());
+              } catch {}
+            }
+            if (parsedOut && typeof parsedOut === "object" && ("ok" in parsedOut || "skipped" in parsedOut)) {
+              archived = parsedOut.ok === true && parsedOut.skipped !== true;
+              archiveReason = archived
+                ? (parsedOut.reason ? String(parsedOut.reason) : "ARCHIVED")
+                : (parsedOut.reason ? `ARCHIVE_SKIPPED:${parsedOut.reason}` : "ARCHIVE_DECLINED");
+            } else {
+              archived = aRes.ok !== false && aRes.skipped !== true;
+              archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
+            }
+          } else {
+            archived = Boolean(aRes);
+            archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
+          }
         } catch (err) {
           summaryBase.archivedAt = null;
           archiveReason = `ARCHIVE_FAILED:${redactSecrets(err instanceof Error ? err.message : String(err))}`;

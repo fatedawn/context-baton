@@ -79,19 +79,67 @@ export function sanitizeSingleLine(text) {
     .trim();
 }
 
-export function formatArchivedTitle(title, generation = null, nextGenLabel = "next") {
-  const base = sanitizeSingleLine(title || "session") || "session";
-  if (base.startsWith("[DONE")) return base;
-  const genNum = Number(generation);
-  const tag =
-    generation !== null &&
-    generation !== undefined &&
-    generation !== "" &&
+export function parseSessionTitleMeta(title, explicitGeneration = null) {
+  let base = sanitizeSingleLine(title || "session") || "session";
+  let detectedGen = null;
+
+  // Strip stacked role/status prefixes cleanly to avoid "[已完结] [已完结]" duplicates.
+  while (true) {
+    const mGen = base.match(/^\[接(\d+)\]\s*/);
+    if (mGen) {
+      if (detectedGen === null) detectedGen = Number(mGen[1]);
+      base = base.slice(mGen[0].length);
+      continue;
+    }
+    const mDone = base.match(/^\[(?:已完结(?:-可关|->[^\]]*)?|DONE(?:\s*->[^\]]*)?|主|子|待确认)\]\s*/i);
+    if (mDone) {
+      base = base.slice(mDone[0].length);
+      continue;
+    }
+    break;
+  }
+
+  const mVer = base.match(/\bv(\d+)\s*$/i);
+  if (detectedGen === null && mVer) {
+    detectedGen = Number(mVer[1]);
+  }
+
+  const genNum = Number(explicitGeneration);
+  const currentGen =
+    explicitGeneration !== null &&
+    explicitGeneration !== undefined &&
+    explicitGeneration !== "" &&
     Number.isFinite(genNum) &&
     genNum > 0
-      ? `[DONE -> gen ${genNum + 1}]`
-      : `[DONE -> ${sanitizeSingleLine(nextGenLabel || "next") || "next"}]`;
+      ? genNum
+      : detectedGen !== null && Number.isFinite(detectedGen) && detectedGen > 0
+        ? detectedGen
+        : 1;
+
+  return {
+    base: base.trim() || "session",
+    currentGen,
+    nextGen: currentGen + 1,
+    hasVersionSuffix: Boolean(mVer),
+  };
+}
+
+export function formatArchivedTitle(title, generation = null, nextGenLabel = "next") {
+  const raw = sanitizeSingleLine(title || "session") || "session";
+  if (/^\[已完结->/.test(raw)) return raw;
+  const { base, nextGen } = parseSessionTitleMeta(raw, generation);
+  const label = sanitizeSingleLine(nextGenLabel || "");
+  const useCustom = label && label.toLowerCase() !== "next" && generation === null;
+  const tag = useCustom ? `[已完结->${label}]` : `[已完结->接${nextGen}]`;
   return `${tag} ${base}`;
+}
+
+export function formatSuccessorTitle(title, generation = null) {
+  const { base, nextGen, hasVersionSuffix } = parseSessionTitleMeta(title, generation);
+  const nextBase = hasVersionSuffix
+    ? base.replace(/\bv(\d+)\s*$/i, `v${nextGen}`)
+    : `${base} v${nextGen}`;
+  return `[接${nextGen}] ${nextBase}`;
 }
 
 export function formatWorktreeArg(worktreeId) {
@@ -297,6 +345,9 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     "--json",
   ];
 
+  const sourceTitle = flags.title || summary.title || matchedAgent?.title || "";
+  const successorTitle = sourceTitle ? formatSuccessorTitle(sourceTitle, summary.generation) : null;
+
   if (flags.dryRun) {
     return {
       exitCode: 0,
@@ -305,6 +356,7 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
         dryRun: true,
         mode: "on-rollover",
         supersededBy: null,
+        successorTitle,
         worktreeId,
         driver,
         cwd,
@@ -313,6 +365,9 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
         skippedProtected,
         command: flags.orcaExe,
         args,
+        renameArgs: successorTitle
+          ? ["chat", "rename", "--session", "<new-session-id>", "--name", successorTitle, "--json"]
+          : null,
       },
     };
   }
@@ -326,6 +381,24 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     result?.sessionId ||
     null;
 
+  let renamedSuccessor = false;
+  if (supersededBy && successorTitle) {
+    try {
+      const renRes = runOrcaJson(flags.orcaExe, [
+        "chat",
+        "rename",
+        "--session",
+        supersededBy,
+        "--name",
+        successorTitle,
+        "--json",
+      ]);
+      renamedSuccessor = !(renRes && renRes.ok === false);
+    } catch {
+      renamedSuccessor = false;
+    }
+  }
+
   return {
     exitCode: result && result.ok === false ? 1 : 0,
     payload: {
@@ -333,6 +406,8 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
       dryRun: false,
       mode: "on-rollover",
       supersededBy,
+      successorTitle,
+      renamedSuccessor,
       worktreeId,
       driver,
       cwd,
