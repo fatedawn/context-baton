@@ -5,8 +5,13 @@
  * Real Orca rollover hook for context-baton (zero runtime dependencies).
  *
  * Modes:
- *   node scripts/orca-rollover-hook.mjs on-rollover <handoffPath> [summaryJson] [--dry-run] [--cwd <dir>] [--agent <id>] [--worktree <id>]
- *   node scripts/orca-rollover-hook.mjs archive-old <sessionId> [summaryJson] [--dry-run] [--kind chat|terminal] [--session <orcaSessionId>] [--terminal <handle>] [--title <title>] [--next-gen <label>]
+ *   node scripts/orca-rollover-hook.mjs on-rollover <handoffPath> [summaryJson] [--dry-run] [--cwd <dir>] [--agent <id>] [--worktree <id>] [--rename-project]
+ *   node scripts/orca-rollover-hook.mjs archive-old <sessionId> [summaryJson] [--dry-run] [--kind chat|terminal] [--session <orcaSessionId>] [--terminal <handle>] [--title <title>] [--next-gen <label>] [--rename-project]
+ *
+ * Opt-in flags:
+ *   - --rename-project (or CONTEXT_BATON_RENAME_PROJECT=1): disabled by default. When enabled, ensures
+ *     the outer Orca project displayName has a Chinese label and role tag ([主]/[副]/[备用]/[通用])
+ *     via `orca project setup-update` without modifying physical disk paths.
  *
  * Safety rules:
  *   - NEVER kills, renames, or closes protected session IDs (0d7d7028-fffb-4d33-b7b6-c5fa6fecfede by default).
@@ -142,6 +147,135 @@ export function formatSuccessorTitle(title, generation = null) {
   return `[接${nextGen}] ${nextBase}`;
 }
 
+export const ROLE_TAG_RE = /\[(?:主|副|备用|通用)\]/;
+export const CJK_RE = /[\u4e00-\u9fff]/;
+
+export const DEFAULT_PROJECT_DISPLAY_NAMES = Object.freeze({
+  "workbuddy-experts": "01-WorkBuddy专家与颜知 [主]",
+  "qianwen-lite-skills": "01b-豆包千问Lite技能 [主]",
+  hearthpilot: "02-炉石冲传说与竞技场 [主]",
+  hearthhub: "02b-炉石HearthHub [备用]",
+  "ai4s-2026": "03-AI4S竞赛-Lean证明 [主]",
+  "frontieror-starter": "04-FrontierOR竞赛 [主]",
+  competitions: "04b-竞赛总目录 [备用]",
+  "context-baton": "05-切窗接力棒 [主]",
+  "gemini-bridge": "06-Gemini桌面桥接 [主]",
+  "win-mcp-bridge": "06b-WinMCP桥接开源版 [主]",
+  tools: "07b-CutForge剪映工具 [主]",
+  yingxiaogongziotai: "08-营销工作台 [主]",
+  new: "09-小智儿童陪伴小程序 [主]",
+  "cloak-pool": "10-指纹浏览器cloak-pool [备用]",
+  crawlkit: "10b-爬虫工具crawlkit [备用]",
+  "workbuddy-b2b-experts": "01-WorkBuddy-B2B专家 [主]",
+  "workbuddy-annual-qa-20261215": "01b-WorkBuddy年终QA [备用]",
+  "presales-workspace": "02-售前工作台 [主]",
+  "se-agent": "03-SE-Agent主仓 [主]",
+  "wt-hardening": "03b-SE-Agent审计加固 [副]",
+  "packet-workbench-standalone": "04-Packet工作台独立版 [主]",
+  "ops-prism": "05-OpsPrism主仓 [主]",
+  "ops-prism-commercial": "05b-OpsPrism商业版 [副]",
+});
+
+export function needsProjectDisplayNameUpdate(displayName) {
+  const raw = sanitizeSingleLine(displayName || "");
+  if (!raw) return true;
+  if (!CJK_RE.test(raw)) return true;
+  if (!ROLE_TAG_RE.test(raw)) return true;
+  return false;
+}
+
+export function resolveProjectDisplayName(setup, overrides = null) {
+  const rawName = sanitizeSingleLine(setup?.displayName || "");
+  const rawPath = String(setup?.path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const baseName = rawPath ? rawPath.split("/").pop() : "";
+  const map = overrides && typeof overrides === "object" ? overrides : DEFAULT_PROJECT_DISPLAY_NAMES;
+
+  for (const key of [baseName, rawName]) {
+    if (!key) continue;
+    const hit = map[key.toLowerCase()];
+    if (hit) return hit;
+  }
+
+  if (rawName === "~") return "99-主目录 [通用]";
+  if (rawName && ROLE_TAG_RE.test(rawName)) return rawName;
+  const fallbackBase = rawName || baseName || "project";
+  return `${fallbackBase} [主]`;
+}
+
+export function ensureProjectDisplayName(orcaExe, worktreeId, { dryRun = false, mockSetups = null } = {}) {
+  const rawWt = String(worktreeId || "").trim();
+  const sepIdx = rawWt.indexOf("::");
+  const repoId = sepIdx >= 0 ? rawWt.slice(0, sepIdx).trim() : rawWt;
+  const wtPath = sepIdx >= 0 ? normalizePath(rawWt.slice(sepIdx + 2)) : "";
+  if (!repoId && !wtPath) {
+    return { checked: false, updated: false, reason: "MISSING_WORKTREE_ID" };
+  }
+
+  try {
+    let setups = [];
+    if (Array.isArray(mockSetups)) {
+      setups = mockSetups;
+    } else {
+      const parsed = runOrcaJson(orcaExe, ["project", "setups", "--json"]);
+      setups = parsed?.result?.setups ?? parsed?.setups ?? [];
+    }
+
+    const setup = setups.find((s) => {
+      if (!s || typeof s !== "object") return false;
+      if (repoId && (s.id === repoId || s.repoId === repoId)) return true;
+      if (wtPath && s.path && normalizePath(s.path) === wtPath) return true;
+      return false;
+    });
+
+    if (!setup) {
+      return { checked: true, updated: false, reason: "PROJECT_SETUP_NOT_FOUND", repoId: repoId || null };
+    }
+
+    const oldDisplayName = sanitizeSingleLine(setup.displayName || "");
+    if (!needsProjectDisplayNameUpdate(oldDisplayName)) {
+      return { checked: true, updated: false, reason: "ALREADY_LABELED", setupId: setup.id, displayName: oldDisplayName };
+    }
+
+    const newDisplayName = resolveProjectDisplayName(setup);
+    if (dryRun) {
+      return {
+        checked: true,
+        updated: false,
+        dryRun: true,
+        reason: "WOULD_RENAME",
+        setupId: setup.id,
+        oldDisplayName,
+        newDisplayName,
+      };
+    }
+
+    const res = runOrcaJson(orcaExe, [
+      "project",
+      "setup-update",
+      "--setup",
+      setup.id,
+      "--display-name",
+      newDisplayName,
+      "--json",
+    ]);
+    const ok = !(res && res.ok === false);
+    return {
+      checked: true,
+      updated: ok,
+      reason: ok ? "RENAMED" : "SETUP_UPDATE_FAILED",
+      setupId: setup.id,
+      oldDisplayName,
+      newDisplayName,
+    };
+  } catch (err) {
+    return {
+      checked: false,
+      updated: false,
+      reason: `ERROR:${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 export function formatWorktreeArg(worktreeId) {
   const raw = String(worktreeId || "").trim();
   if (!raw) return "";
@@ -161,6 +295,7 @@ function readSummary(positionalSummary) {
 export function parseArgs(argv) {
   const flags = {
     dryRun: process.env.CONTEXT_BATON_ORCA_DRY_RUN === "1",
+    renameProject: process.env.CONTEXT_BATON_RENAME_PROJECT === "1",
     orcaExe: process.env.ORCA_EXE || DEFAULT_ORCA_EXE,
     cwd: null,
     agent: null,
@@ -179,6 +314,8 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === "--dry-run") {
       flags.dryRun = true;
+    } else if (a === "--rename-project") {
+      flags.renameProject = true;
     } else if (a === "--help" || a === "-h") {
       flags.help = true;
     } else if (a === "--orca-exe" && i + 1 < argv.length) {
@@ -347,6 +484,9 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
 
   const sourceTitle = flags.title || summary.title || matchedAgent?.title || "";
   const successorTitle = sourceTitle ? formatSuccessorTitle(sourceTitle, summary.generation) : null;
+  const projectLabel = flags.renameProject
+    ? ensureProjectDisplayName(flags.orcaExe, worktreeId, { dryRun: flags.dryRun })
+    : { checked: false, updated: false, reason: "OPT_IN_DISABLED" };
 
   if (flags.dryRun) {
     return {
@@ -357,6 +497,7 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
         mode: "on-rollover",
         supersededBy: null,
         successorTitle,
+        projectLabel,
         worktreeId,
         driver,
         cwd,
@@ -408,6 +549,7 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
       supersededBy,
       successorTitle,
       renamedSuccessor,
+      projectLabel,
       worktreeId,
       driver,
       cwd,
@@ -569,8 +711,12 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write(
       [
         "Usage:",
-        "  orca-rollover-hook.mjs on-rollover <handoffPath> [summaryJson] [--dry-run] [--cwd <dir>] [--agent <id>] [--worktree <id>]",
-        "  orca-rollover-hook.mjs archive-old <sessionId> [summaryJson] [--dry-run] [--kind chat|terminal] [--session <id>] [--terminal <handle>] [--title <title>] [--next-gen <label>]",
+        "  orca-rollover-hook.mjs on-rollover <handoffPath> [summaryJson] [--dry-run] [--cwd <dir>] [--agent <id>] [--worktree <id>] [--rename-project]",
+        "  orca-rollover-hook.mjs archive-old <sessionId> [summaryJson] [--dry-run] [--kind chat|terminal] [--session <id>] [--terminal <handle>] [--title <title>] [--next-gen <label>] [--rename-project]",
+        "",
+        "Optional:",
+        "  --rename-project   Opt-in (or CONTEXT_BATON_RENAME_PROJECT=1). Default OFF.",
+        "                     Ensures the outer Orca project displayName has a Chinese label and role tag.",
         "",
       ].join("\n")
     );
