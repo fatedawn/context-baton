@@ -8,7 +8,7 @@ import {
   collectGitSnapshot,
   redactSecrets,
 } from "../src/rollover-core.mjs";
-import { startWatcher } from "../src/watch.mjs";
+import { startWatcher, DEFAULT_THRESHOLD, resolveRolloverThreshold } from "../src/watch.mjs";
 import {
   validateHandoffPromptArg,
   checkActiveRelayBeforeSpawn,
@@ -119,7 +119,9 @@ Watch Options:
   --transcript <file>   Optional terminal transcript file to classify
   --cwd <dir>           Repository directory for 0-token git snapshot
   --handoff-dir <dir>   Output directory for scrubbed 6-section handoff markdown
-  --threshold <n>       Token threshold for rollover (default: 90000)
+  --threshold <n>       Token threshold override (default: 200000; 400000 for AGY/Antigravity)
+  --model <name>        Optional model name for tiered threshold resolution
+  --driver <name>       Optional driver name (codex/claude/antigravity/agy)
   --interval <ms>       Poll interval in milliseconds (default: 30000)
   --once                Evaluate once and exit (cron / Task Scheduler friendly)
   --apply               Enable writes & hooks (dry-run safe by default)
@@ -480,8 +482,11 @@ async function runWatch(args) {
   const cwd = getFlagValue(args, "--cwd") || process.cwd();
   const handoffDir = getFlagValue(args, "--handoff-dir") || path.join(cwd, ".handoff");
   const thresholdRaw = getFlagValue(args, "--threshold");
+  const model = getFlagValue(args, "--model");
+  const driver = getFlagValue(args, "--driver");
   const intervalRaw = getFlagValue(args, "--interval");
-  const threshold = thresholdRaw !== null ? Number(thresholdRaw) : 90000;
+  const threshold = thresholdRaw !== null ? Number(thresholdRaw) : undefined;
+  const effectiveThreshold = resolveRolloverThreshold({ model, driver, threshold });
   const intervalMs = intervalRaw !== null ? Number(intervalRaw) : 30000;
   const once = args.includes("--once");
   const apply = args.includes("--apply");
@@ -526,6 +531,7 @@ async function runWatch(args) {
         ? "[watch] Safe auto-archive/export is OFF (--no-auto-archive / CONTEXT_BATON_AUTO_ARCHIVE=0)."
         : "[watch] Safe auto-archive/export is ON by default (PID-verified & redacted). Pass --no-auto-archive or set CONTEXT_BATON_AUTO_ARCHIVE=0 to turn off."
     );
+    console.log(`[watch] Threshold resolved: ${effectiveThreshold} (default=${DEFAULT_THRESHOLD}, agy=400000${model ? `, model=${model}` : ""}${driver ? `, driver=${driver}` : ""})`);
   }
 
   await startWatcher({
@@ -534,6 +540,8 @@ async function runWatch(args) {
     cwd: path.resolve(cwd),
     handoffDir: path.resolve(handoffDir),
     threshold,
+    model,
+    driver,
     intervalMs,
     once,
     apply,

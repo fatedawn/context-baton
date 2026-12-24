@@ -6,6 +6,7 @@ import {
   evaluateRollover,
   redactSecrets,
 } from "../rollover-core.mjs";
+import { resolveRolloverThreshold } from "../watch.mjs";
 
 const IDLE_STATUSES = new Set(["idle", "completed", "done", "stopped", "ready"]);
 const ACTIVE_STATUSES = new Set(["running", "working", "in_progress", "streaming", "pending"]);
@@ -81,6 +82,8 @@ export function normalizeT3Thread(input) {
     id: String(raw.id || raw.threadId || "unknown"),
     title: String(raw.title || "Untitled T3 Code thread"),
     cwd: String(cwd),
+    model: raw.model ?? raw.modelName ?? null,
+    driver: raw.driver ?? raw.provider ?? raw.agent ?? null,
     status,
     turnCount,
     tokenCount,
@@ -95,12 +98,19 @@ export function normalizeT3Thread(input) {
  */
 export function evaluateT3Rollover({
   thread,
-  maxTokens = 90000,
+  maxTokens = undefined,
+  model = null,
+  driver = null,
   state = null,
   freeRamBytes = undefined,
   includeGitSnapshot = false,
 } = {}) {
   const norm = normalizeT3Thread(thread);
+  const resolvedMaxTokens = resolveRolloverThreshold({
+    model: model ?? norm.model,
+    driver: driver ?? norm.driver,
+    threshold: maxTokens,
+  });
   const core = evaluateRollover({
     output: norm.lastOutput || norm.transcript,
     state,
@@ -109,7 +119,7 @@ export function evaluateT3Rollover({
 
   const isStatusBlocked = ACTIVE_STATUSES.has(norm.status);
   const isStatusIdle = IDLE_STATUSES.has(norm.status);
-  const overBudget = norm.tokenCount !== null ? norm.tokenCount >= maxTokens : false;
+  const overBudget = norm.tokenCount !== null ? norm.tokenCount >= resolvedMaxTokens : false;
   const guardOk = core.rotationGuard ? core.rotationGuard.ok !== false : true;
   const fsmOk = isStatusIdle ? true : !isStatusBlocked && core.classification.safeToRollover;
 
@@ -130,7 +140,7 @@ export function evaluateT3Rollover({
     title: redactSecrets(norm.title),
     status: norm.status,
     tokenCount: norm.tokenCount,
-    maxTokens,
+    maxTokens: resolvedMaxTokens,
     overBudget,
     safeToRollover: Boolean(!isStatusBlocked && guardOk && fsmOk && overBudget),
     reason,

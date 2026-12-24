@@ -1,3 +1,4 @@
+import { resolveRolloverThreshold, runWatchTick } from "../src/watch.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -140,7 +141,7 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
         batonId: "baton-a",
         generation: 1,
         decisionCount: 3,
-        tokens: 95000,
+        tokens: 205000,
         output: "assistant: Done.\n──────────\n› \n──────────\n",
       })
     );
@@ -358,7 +359,7 @@ test("CLI watch --transcript-export-cmd uses safe argv, redacts secrets, and fee
       JSON.stringify({
         sessionId: "sess-old",
         title: "Old session",
-        tokens: 96000,
+        tokens: 206000,
         output: "assistant: Ready to rotate.\n──────────\n› \n──────────\n",
       })
     );
@@ -407,5 +408,30 @@ test("CLI watch --transcript-export-cmd uses safe argv, redacts secrets, and fee
     assert.equal(html.includes(fakeKey), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveRolloverThreshold resolves generic gemini-* to 400k, honors override, and isolates sessions", () => {
+  assert.equal(resolveRolloverThreshold({ model: "gemini-4-hydrogen-medium" }), 400000);
+  assert.equal(resolveRolloverThreshold({ model: "gemini-4-neon" }), 400000);
+  assert.equal(resolveRolloverThreshold({ model: "gemini-4-carbon" }), 400000);
+  assert.equal(resolveRolloverThreshold({ model: "gemini-2.5-pro" }), 400000);
+  assert.equal(resolveRolloverThreshold({ driver: "antigravity" }), 400000);
+  assert.equal(resolveRolloverThreshold({ model: "gpt-6.3-astra" }), 200000);
+  assert.equal(resolveRolloverThreshold({ model: "claude-opus-5-5" }), 200000);
+  assert.equal(resolveRolloverThreshold({ driver: "codex" }), 200000);
+  assert.equal(resolveRolloverThreshold({}), 200000);
+  assert.equal(resolveRolloverThreshold({ model: "gemini-4-hydrogen-medium", threshold: 150000 }), 150000);
+  assert.equal(resolveRolloverThreshold({ model: "gpt-6.3-astra", threshold: 300000 }), 300000);
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "cb-mix-"));
+  try {
+    const out = "assistant: Done.\n──────────\n› \n──────────\n";
+    const main = runWatchTick({ session: { sessionId: "m", model: "gpt-6.3-astra", driver: "codex", tokens: 210000, output: out }, cwd: d, handoffDir: d, apply: false });
+    const sub = runWatchTick({ session: { sessionId: "s", model: "gemini-4-hydrogen-medium", tokens: 210000, output: out }, cwd: d, handoffDir: d, apply: false });
+    assert.equal(main.threshold, 200000);
+    assert.equal(sub.threshold, 400000);
+    assert.equal(sub.reason, "BELOW_THRESHOLD");
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
   }
 });

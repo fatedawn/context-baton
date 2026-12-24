@@ -20,8 +20,41 @@ import {
   redactSecretsAndPii,
 } from "./trusted-core.mjs";
 
-const DEFAULT_THRESHOLD = 90000;
+export const DEFAULT_THRESHOLD = 200000;
+export const AGY_THRESHOLD = 400000;
 const DEFAULT_INTERVAL_MS = 30000;
+
+export const MODEL_THRESHOLD_MAP = Object.freeze({
+  "gpt-6.3-astra": 200000,
+  "astra": 200000,
+  "codex": 200000,
+  "claude-opus-5-5": 200000,
+  "opus-5-5": 200000,
+  "claude": 200000,
+  "gemini-4-neon": 400000,
+  "gemini-4-carbon": 400000,
+  "antigravity": 400000,
+  "agy": 400000,
+});
+
+/**
+ * Resolve rollover token threshold by explicit override, model, or driver.
+ */
+export function resolveRolloverThreshold({ model = null, driver = null, threshold = undefined } = {}) {
+  if (threshold !== null && threshold !== undefined && threshold !== "") {
+    const num = Number(threshold);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  const combined = `${model ?? ""} ${driver ?? ""}`.trim().toLowerCase();
+  if (!combined) return DEFAULT_THRESHOLD;
+  if (/(?:\bgemini[-_a-z0-9.]*|antigravity|\bagy\b)/.test(combined)) {
+    return AGY_THRESHOLD;
+  }
+  if (/(?:\bgpt[-_a-z0-9.]*|\bastra\b|\bcodex\b|\bclaude[-_a-z0-9.]*|opus[ -]?5\.5)/.test(combined)) {
+    return DEFAULT_THRESHOLD;
+  }
+  return DEFAULT_THRESHOLD;
+}
 
 function writeFileAtomic(outPath, content) {
   const dir = path.dirname(outPath);
@@ -134,7 +167,9 @@ export function runWatchTick({
   transcriptFile = null,
   cwd = process.cwd(),
   handoffDir = path.join(cwd, ".handoff"),
-  threshold = DEFAULT_THRESHOLD,
+  threshold = undefined,
+  model = null,
+  driver = null,
   apply = false,
   history = [],
   freeRamBytes = os.freemem(),
@@ -165,15 +200,20 @@ export function runWatchTick({
   const tokens = Number(src.tokens ?? src.tokenCount ?? src.inputTokens ?? 0);
   const output = String(src.output ?? src.transcript ?? "");
   const effectiveCwd = String(src.cwd || cwd);
+  const resolvedThreshold = resolveRolloverThreshold({
+    model: model ?? src.model ?? null,
+    driver: driver ?? src.driver ?? src.agent ?? null,
+    threshold,
+  });
 
   // 1. Threshold gate
-  if (!Number.isFinite(tokens) || tokens < threshold) {
+  if (!Number.isFinite(tokens) || tokens < resolvedThreshold) {
     return {
       action: "none",
       reason: "BELOW_THRESHOLD",
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       apply,
     };
   }
@@ -186,7 +226,7 @@ export function runWatchTick({
       reason: "SESSION_NOT_IDLE",
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       state: classification.state,
       fsmReason: classification.reason,
       apply,
@@ -209,7 +249,7 @@ export function runWatchTick({
       stallReason: stall.reason,
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       state: classification.state,
       apply,
     };
@@ -229,7 +269,7 @@ export function runWatchTick({
       reason: "ROTATION_GUARD_BLOCKED",
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       error: redactSecrets(err instanceof Error ? err.message : String(err)),
       apply,
     };
@@ -255,7 +295,7 @@ export function runWatchTick({
       existingSessionIds: activeGuard.existingSessionIds,
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       apply,
     };
   }
@@ -271,7 +311,7 @@ export function runWatchTick({
         reason: "UNSAFE_CLI_PROMPT",
         sessionId,
         tokens,
-        threshold,
+        threshold: resolvedThreshold,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
         apply,
       };
@@ -289,7 +329,7 @@ export function runWatchTick({
             reason: "UNSAFE_CLI_PROMPT",
             sessionId,
             tokens,
-            threshold,
+            threshold: resolvedThreshold,
             error: redactSecrets(err instanceof Error ? err.message : String(err)),
             apply,
           };
@@ -305,7 +345,7 @@ export function runWatchTick({
       reason: "DRY_RUN",
       sessionId,
       tokens,
-      threshold,
+      threshold: resolvedThreshold,
       state: classification.state,
       apply: false,
       handoffPath: null,
@@ -322,7 +362,7 @@ export function runWatchTick({
     title,
     cwd: effectiveCwd,
     tokens,
-    threshold,
+    threshold: resolvedThreshold,
     gitSnapshot,
     nextSteps,
   });
@@ -409,7 +449,7 @@ export function runWatchTick({
         reason: "SUCCESSOR_LAUNCH_FAILED",
         sessionId,
         tokens,
-        threshold,
+        threshold: resolvedThreshold,
         handoffPath,
         transcriptExported,
         transcriptPath,
@@ -455,7 +495,7 @@ export function runWatchTick({
     reason: "OK",
     sessionId,
     tokens,
-    threshold,
+    threshold: resolvedThreshold,
     state: classification.state,
     handoffPath,
     transcriptExported,
