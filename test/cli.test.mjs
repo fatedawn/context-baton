@@ -10,6 +10,7 @@ import { initTrustedState, prepareHandoff, ackHandoff, collectRepoBinding } from
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.resolve(__dirname, "..", "bin", "context-baton.mjs");
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8")).version;
 
 function runCli(args, input) {
   return execFileSync(process.execPath, [BIN, ...args], {
@@ -21,8 +22,8 @@ function runCli(args, input) {
 
 test("CLI --help prints usage and guarantees", () => {
   const out = runCli(["--help"]);
-  assert.equal(runCli(["--version"]).trim(), "1.3.1");
-  assert.match(out, /context-baton v1\.3\.1/);
+  assert.equal(runCli(["--version"]).trim(), PKG_VERSION);
+  assert.ok(out.includes(`context-baton v${PKG_VERSION}`));
   assert.match(out, /demo/);
   assert.match(out, /snapshot/);
   assert.match(out, /check/);
