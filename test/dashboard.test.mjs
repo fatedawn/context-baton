@@ -153,6 +153,8 @@ test("renderDashboardHtml is self-contained, 0-network, XSS-escaped, and redacts
     const data = buildDashboardData({ repoRoot: dir, generatedAt: "2026-12-22T09:00:00.000Z" });
     const html = renderDashboardHtml(data);
 
+    assert.match(html, /<label for="search">Search dashboard<\/label>/);
+
     // Self-contained, strict CSP, no external CDN references
     assert.match(html, /default-src 'none'/);
     assert.doesNotMatch(html, /https?:\/\//i);

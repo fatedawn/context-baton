@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runWatchTick } from "../src/watch.mjs";
+import { runWatchTick, startWatcher } from "../src/watch.mjs";
 import { searchTranscript } from "../src/trusted-core.mjs";
 
 const IDLE_OUTPUT = "assistant: Done. All tests pass.\n──────────\n› \n──────────\n";
@@ -147,6 +147,65 @@ test("watch keeps old window open if successor launch fails", () => {
     assert.equal(res.reason, "SUCCESSOR_LAUNCH_FAILED");
     assert.equal(res.archived, false);
     assert.equal(archived, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch treats declined successor hooks and stdout as failures without archiving", () => {
+  const dir = mkTmpDir("cb-watch-declined-");
+  try {
+    for (const onRollover of [
+      () => ({ ok: false }),
+      () => ({ ok: true, skipped: true }),
+      () => ({ ok: true, stdout: JSON.stringify({ ok: false }) }),
+    ]) {
+      let archived = false;
+      const res = runWatchTick({
+        session: { sessionId: "declined", tokens: 95000, output: IDLE_OUTPUT },
+        cwd: dir,
+        handoffDir: path.join(dir, ".handoff"),
+        threshold: 90000,
+        apply: true,
+        freeRamBytes: 8 * GiB,
+        onRollover,
+        archiveOld: () => { archived = true; return { ok: true }; },
+      });
+      assert.equal(res.action, "rollover_failed");
+      assert.equal(res.reason, "SUCCESSOR_LAUNCH_DECLINED");
+      assert.equal(res.archived, false);
+      assert.equal(archived, false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watcher reports bad status as blocked and retries after it becomes valid", async () => {
+  const dir = mkTmpDir("cb-watch-retry-");
+  const statusFile = path.join(dir, "status.json");
+  const abort = new AbortController();
+  fs.writeFileSync(statusFile, "{");
+  const ticks = [];
+  try {
+    await startWatcher({
+      statusFile,
+      threshold: 90000,
+      intervalMs: 50,
+      signal: abort.signal,
+      onTick(res) {
+        ticks.push(res);
+        if (ticks.length === 1) {
+          fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "retry", tokens: 10 }));
+        } else {
+          abort.abort();
+        }
+      },
+    });
+    assert.equal(ticks[0].action, "blocked");
+    assert.equal(ticks[0].reason, "WATCH_TICK_ERROR");
+    assert.equal(ticks[1].action, "none");
+    assert.equal(ticks[1].reason, "BELOW_THRESHOLD");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

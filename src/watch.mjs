@@ -436,11 +436,15 @@ export function runWatchTick({
       successor = res && typeof res === "object" ? { ...res, ok: res.ok !== false } : { ok: Boolean(res) };
       if (successor.supersededBy && !summaryBase.supersededBy) {
         summaryBase.supersededBy = String(successor.supersededBy);
-      } else if (typeof successor.stdout === "string" && successor.stdout.startsWith("{") && !summaryBase.supersededBy) {
+      }
+      if (typeof successor.stdout === "string" && successor.stdout.trim().startsWith("{")) {
         try {
           const parsedOut = JSON.parse(successor.stdout);
-          if (parsedOut?.supersededBy) summaryBase.supersededBy = String(parsedOut.supersededBy);
-          if (parsedOut?.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
+          if (parsedOut && typeof parsedOut === "object") {
+            if (parsedOut.ok === false || parsedOut.skipped === true) successor.ok = false;
+            if (parsedOut.supersededBy && !summaryBase.supersededBy) summaryBase.supersededBy = String(parsedOut.supersededBy);
+            if (parsedOut.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
+          }
         } catch {}
       }
     } catch (err) {
@@ -461,6 +465,24 @@ export function runWatchTick({
         apply: true,
       };
     }
+  }
+
+  if (onRollover && (!successor.ok || successor.skipped)) {
+    return {
+      action: "rollover_failed",
+      reason: "SUCCESSOR_LAUNCH_DECLINED",
+      sessionId,
+      tokens,
+      threshold: resolvedThreshold,
+      handoffPath,
+      transcriptExported,
+      transcriptPath,
+      transcriptSeq,
+      transcriptExportReason,
+      archived: false,
+      summary: summaryBase,
+      apply: true,
+    };
   }
 
   // 7. Close/archive old window ONLY if successor succeeded AND PID identity verified
@@ -540,7 +562,17 @@ export async function startWatcher({
 } = {}) {
   const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 50 ? intervalMs : DEFAULT_INTERVAL_MS;
   const runOne = () => {
-    const res = runWatchTick(tickOpts);
+    let res;
+    try {
+      res = runWatchTick(tickOpts);
+    } catch (err) {
+      res = {
+        action: "blocked",
+        reason: "WATCH_TICK_ERROR",
+        error: redactSecretsAndPii(err instanceof Error ? err.message : String(err)),
+        apply: Boolean(tickOpts.apply),
+      };
+    }
     if (typeof onTick === "function") onTick(res);
     return res;
   };
