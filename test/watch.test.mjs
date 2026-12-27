@@ -152,6 +152,40 @@ test("watch keeps old window open if successor launch fails", () => {
   }
 });
 
+test("watch never archives when successor reports failure, skip, or dry-run", () => {
+  const dir = mkTmpDir("cb-watch-");
+  try {
+    const pid = { pid: 4242, name: "node.exe", createdAtMs: 1700000000000, cmdLine: "node worker.js" };
+    for (const response of [
+      { ok: false },
+      { ok: true, skipped: true },
+      { ok: true, stdout: JSON.stringify({ ok: false, supersededBy: "unlaunched" }) },
+      { ok: true, stdout: JSON.stringify({ ok: true, dryRun: true }) },
+    ]) {
+      let archived = false;
+      const res = runWatchTick({
+        session: { sessionId: "unconfirmed", tokens: 92400, output: IDLE_OUTPUT },
+        cwd: dir,
+        handoffDir: path.join(dir, ".handoff"),
+        threshold: 90000,
+        apply: true,
+        freeRamBytes: 8 * GiB,
+        expectedPid: pid,
+        currentPid: pid,
+        onRollover: () => response,
+        archiveOld: () => { archived = true; return { ok: true }; },
+      });
+      assert.equal(res.action, "rollover_failed");
+      assert.equal(res.reason, "SUCCESSOR_NOT_CONFIRMED");
+      assert.equal(res.archived, false);
+      assert.equal(res.summary.supersededBy, null);
+      assert.equal(archived, false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("watch blocks silent relay stall (empty reply after resume)", () => {
   const dir = mkTmpDir("cb-watch-");
   try {

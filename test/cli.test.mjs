@@ -21,8 +21,9 @@ function runCli(args, input) {
 
 test("CLI --help prints usage and guarantees", () => {
   const out = runCli(["--help"]);
-  assert.equal(runCli(["--version"]).trim(), "1.3.1");
-  assert.match(out, /context-baton v1\.3\.1/);
+  const version = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8")).version;
+  assert.equal(runCli(["--version"]).trim(), version);
+  assert.ok(out.includes(`context-baton v${version}`));
   assert.match(out, /demo/);
   assert.match(out, /snapshot/);
   assert.match(out, /check/);

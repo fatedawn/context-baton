@@ -434,14 +434,19 @@ export function runWatchTick({
         ? runCommandSpec(onRollover, [handoffPath, summaryBase], effectiveCwd)
         : runCommandSpec(onRollover, [handoffPath, JSON.stringify(summaryBase)], effectiveCwd, rolloverEnv);
       successor = res && typeof res === "object" ? { ...res, ok: res.ok !== false } : { ok: Boolean(res) };
-      if (successor.supersededBy && !summaryBase.supersededBy) {
-        summaryBase.supersededBy = String(successor.supersededBy);
-      } else if (typeof successor.stdout === "string" && successor.stdout.startsWith("{") && !summaryBase.supersededBy) {
+      if (typeof successor.stdout === "string" && successor.stdout.trim().startsWith("{")) {
         try {
-          const parsedOut = JSON.parse(successor.stdout);
-          if (parsedOut?.supersededBy) summaryBase.supersededBy = String(parsedOut.supersededBy);
-          if (parsedOut?.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
+          const parsedOut = JSON.parse(successor.stdout.trim());
+          if (parsedOut && typeof parsedOut === "object") {
+            if (parsedOut.ok === false) successor.ok = false;
+            if (parsedOut.skipped === true || parsedOut.dryRun === true) successor.skipped = true;
+            if (parsedOut.supersededBy) successor.supersededBy = parsedOut.supersededBy;
+            if (parsedOut.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
+          }
         } catch {}
+      }
+      if (successor.supersededBy && successor.ok && !successor.skipped && !summaryBase.supersededBy) {
+        summaryBase.supersededBy = String(successor.supersededBy);
       }
     } catch (err) {
       return {
@@ -461,6 +466,24 @@ export function runWatchTick({
         apply: true,
       };
     }
+  }
+
+  if (onRollover && (!successor.ok || successor.skipped)) {
+    return {
+      action: "rollover_failed",
+      reason: "SUCCESSOR_NOT_CONFIRMED",
+      sessionId,
+      tokens,
+      threshold: resolvedThreshold,
+      handoffPath,
+      transcriptExported,
+      transcriptPath,
+      transcriptSeq,
+      transcriptExportReason,
+      archived: false,
+      summary: summaryBase,
+      apply: true,
+    };
   }
 
   // 7. Close/archive old window ONLY if successor succeeded AND PID identity verified

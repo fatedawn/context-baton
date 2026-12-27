@@ -237,7 +237,7 @@ export function withRotationLock(root, fn, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS,
 }
 
 export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_RELEASE_CAP) {
-  if (!runId) return [];
+  if (!runId || !Array.isArray(workers) || !Number.isInteger(cap) || cap <= 0) return [];
   const ids = [
     ...new Set(
       workers
@@ -263,7 +263,7 @@ export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_R
         .map((w) => w.dispatchId)
     ),
   ];
-  return Number.isFinite(cap) && cap > 0 ? ids.slice(0, cap) : ids;
+  return ids.slice(0, cap);
 }
 
 export function redactSecrets(input) {
