@@ -45,3 +45,14 @@ test("CRLF Windows line endings classify identically to LF", () => {
   const r = classifySessionOutput("Assistant: Done!\r\n────────────────────\r\n› \r\n────────────────────\r\n");
   assert.equal(r.state, "COMPLETED"); assert.equal(r.promptStyle, "boxed"); assert.equal(r.lastMessage, "Done!"); assert.equal(isSafeToRollover(r), true);
 });
+
+test("ANSI and CRLF transcript still classifies completed without changing last message", () => {
+  const out = "\x1b[32massistant: Verified.\x1b[0m\r\n──────────\r\n› \r\n──────────\r\n";
+  const r = classifySessionOutput(out);
+  assert.equal(r.state, "COMPLETED");
+  assert.equal(r.lastMessage, "Verified.");
+});
+
+test("unclosed fences fail closed even when an idle prompt follows", () => {
+  assert.equal(classifySessionOutput("```text\nassistant: Done.\n› \n").state, "UNKNOWN");
+});

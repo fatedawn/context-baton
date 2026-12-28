@@ -8,13 +8,15 @@ const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 
 function normalizeLines(input) {
   if (typeof input !== "string") return [];
-  return input.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const clean = input.includes("\x1b") ? input.replace(ANSI_RE, "") : input;
+  return (clean.includes("\r") ? clean.replace(/\r\n?/g, "\n") : clean).split("\n");
 }
 
 function stripFencedCodeBlocks(lines) {
   const out = [];
   let fenceChar = null;
   let fenceLen = 0;
+  let closeRe = null;
 
   for (const line of lines) {
     const match = FENCE_OPEN_RE.exec(line);
@@ -22,11 +24,11 @@ function stripFencedCodeBlocks(lines) {
       if (match) {
         fenceChar = match[1][0];
         fenceLen = match[1].length;
+        closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
         continue;
       }
       out.push(line);
     } else {
-      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
       if (closeRe.test(line)) {
         fenceChar = null;
         fenceLen = 0;
@@ -101,8 +103,7 @@ const AUTH_ERROR_RE = /\b(401|403|unauthorized|invalid[ _-]?api[ _-]?key|authent
 const TRANSIENT_ERROR_RE = /\b(ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|502|503|504|bad gateway|service unavailable|network error|connection (lost|reset|refused|timed out)|stream disconnected|traceback \(most recent call last\)|unhandled (promise )?rejection|segmentation fault|panic:|fatal error)\b/i;
 const GENERIC_ERROR_RE = /^\s*(error|failed|exception|fatal|crash)[:!]\s+\S+/i;
 
-export function extractLastAssistantMessage(text) {
-  const lines = normalizeLines(text);
+function extractLastAssistantMessageFromLines(lines) {
   if (lines.length === 0) return null;
   const prompt = findTrailingIdlePrompt(lines);
   const bodyEnd = prompt.found ? prompt.promptStartIndex : lines.length;
@@ -121,6 +122,10 @@ export function extractLastAssistantMessage(text) {
   if (slice.length === 0) return null;
   const cleaned = slice.join("\n").replace(/^(assistant|codex|gemini|claude|agent)\s*[:：]\s*/i, "").trim();
   return cleaned.length > 0 ? redactSecrets(cleaned) : null;
+}
+
+export function extractLastAssistantMessage(text) {
+  return extractLastAssistantMessageFromLines(normalizeLines(text));
 }
 
 export function classifySessionOutput(text, opts = {}) {
@@ -161,7 +166,7 @@ export function classifySessionOutput(text, opts = {}) {
     return { state: "ERROR", reason: "transient_or_runtime_error_detected", errorKind: "transient_error", promptStyle: null, safeToRollover: false };
   const prompt = findTrailingIdlePrompt(lines);
   if (prompt.found) {
-    const lastMsg = extractLastAssistantMessage(text);
+    const lastMsg = extractLastAssistantMessageFromLines(lines);
     const hasSub = typeof lastMsg === "string" && lastMsg.length > 0 && !isRuleLine(lastMsg) && !isEmptyPromptText(lastMsg) && !/^[\u203a>❯]\s/.test(lastMsg);
     if (hasSub)
       return { state: "COMPLETED", reason: `assistant_message_then_${prompt.style}_prompt`, errorKind: null, promptStyle: prompt.style, lastMessage: lastMsg, safeToRollover: true };

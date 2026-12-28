@@ -177,7 +177,11 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
       "--expected-pid-file", expectedPidPath,
       "--current-pid-file", currentPidPath,
     ]);
-    assert.equal(JSON.parse(dryOut).action, "would_rollover");
+    const dryRecord = JSON.parse(dryOut);
+    assert.equal(dryRecord.action, "would_rollover");
+    assert.equal(dryRecord.level, "info");
+    assert.equal(dryRecord.sessionId, "sess-a");
+    assert.ok(!Number.isNaN(Date.parse(dryRecord.timestamp)));
     assert.equal(fs.existsSync(logPath), false);
     assert.equal(fs.existsSync(hoDir), false);
 

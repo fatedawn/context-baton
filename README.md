@@ -103,6 +103,28 @@ context-baton redact               # 从 stdin 或文件脱敏敏感凭据
 context-baton bench                # 复现 Token 节省估算模型
 ```
 
+## Watch 输出与性能复现
+
+下面的状态文件只含合成数据；默认 dry-run，不启动/归档会话，也不写交接文件：
+
+```bash
+printf '%s\n' '{"sessionId":"example-1","tokens":205000,"output":"assistant: Done.\n──────────\n› \n──────────\n"}' > /tmp/context-baton-status.json
+context-baton watch --status /tmp/context-baton-status.json --once --json
+# JSONL: timestamp（ISO 8601）、level、sessionId、action、reason、tokens 等
+context-baton watch --status /tmp/context-baton-status.json --once
+# 人类可读日志也包含时间、级别和会话 ID
+node scripts/bench-rollover.mjs 1000 300
+node scripts/bench-rollover.mjs 10000 300
+node --cpu-prof scripts/bench-rollover.mjs 1000 300
+node scripts/bench-watch-rss.mjs 30  # 每分钟采样 RSS / heap，30 分钟
+```
+
+`watch` 读取指定状态文件或传入的单个会话对象，不扫描会话目录；1k/10k 指提供给重复启动门禁的会话数组规模，而非磁盘目录大小。截图来自合成会话看板，不含真实会话数据：
+
+![会话看板桌面浅色](./docs/screenshots/dashboard-desktop-light.png)
+
+其余视图：[桌面深色](./docs/screenshots/dashboard-desktop-dark.png) · [窄屏浅色](./docs/screenshots/dashboard-mobile-light.png) · [窄屏深色](./docs/screenshots/dashboard-mobile-dark.png)。
+
 ## T3 Code 接入示例
 
 ```js

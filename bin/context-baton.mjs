@@ -559,9 +559,9 @@ async function runWatch(args) {
     platform,
     onTick(res) {
       if (jsonFlag) {
-        console.log(JSON.stringify(res));
+        console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: res.action === "rollover_failed" || res.reason === "WATCH_TICK_ERROR" ? "error" : res.action === "blocked" ? "warn" : "info", ...res }));
       } else {
-        console.log(`[watch] action=${res.action} reason=${res.reason} tokens=${res.tokens}/${res.threshold} apply=${res.apply}`);
+        console.log(`[watch] ${new Date().toISOString()} level=${res.action === "rollover_failed" || res.reason === "WATCH_TICK_ERROR" ? "error" : res.action === "blocked" ? "warn" : "info"} sessionId=${res.sessionId ?? "unknown"} action=${res.action} reason=${res.reason} tokens=${res.tokens}/${res.threshold} apply=${res.apply}`);
       }
     },
   });
