@@ -1,4 +1,5 @@
 import test from "node:test";
+import { redactSecretsAndPii } from "../src/trusted-core.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,9 @@ import { classifySessionOutput, extractLastAssistantMessage } from "../src/sessi
 
 test("redactSecrets scrubs API keys, Bearer headers, and password/token fields", () => {
   const raw = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 api_key=sk-proj1234567890abcdef ghp_abcdefghijklmnopqrstuvwxyz123456 password=supersecret";
+  const sample = "reader@example.org 192.168.0.1 /home/fixture/project token=abc";
+  assert.equal(redactSecrets(sample), redactSecretsAndPii(sample));
+  assert.equal(redactSecrets(sample), "<REDACTED_EMAIL> <REDACTED_PRIVATE_IP> <REDACTED_HOME>/project token=<REDACTED>");
   const out = redactSecrets(raw);
   assert.ok(!out.includes("eyJhbGciOiJIUzI1NiJ9"));
   assert.ok(!out.includes("sk-proj1234567890abcdef"));

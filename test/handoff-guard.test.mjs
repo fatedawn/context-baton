@@ -53,6 +53,16 @@ test("only proven settled owned local workers can be scheduled for release", () 
     ["ctx_a"]
   ));
 
+test("release cap fails closed for zero, invalid, and fractional limits", () => {
+  assert.deepEqual(safeReleaseIds([base], "r", now, 0), []);
+  assert.deepEqual(safeReleaseIds([base], "r", now, -1), []);
+  assert.deepEqual(safeReleaseIds([base], "r", now, NaN), []);
+  assert.deepEqual(safeReleaseIds([base], "r", now, 0.5), []);
+  assert.deepEqual(safeReleaseIds(null, "r", now), []);
+  assert.deepEqual(safeReleaseIds([null, {}, base], "r", now), ["ctx_a"]);
+  assert.deepEqual(safeReleaseIds([base], "r", now, 1), ["ctx_a"]);
+});
+
 test("takeover instructions avoid persistent keep-open default and reusing live worker", () => {
   assert.match(takeoverPolicy, /--keep-open/);
   assert.match(takeoverPolicy, /Do not reuse a live worker/i);

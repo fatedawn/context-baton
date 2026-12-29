@@ -50,6 +50,20 @@ Short tasks `<60K` tokens, tight cache-warm editing loops, or `UNKNOWN`/`WAITING
 - **Never** tell a Codex coordinator inside a handoff prompt to "spawn Antigravity/Claude/Gemini subagents internally." Codex's built-in subagent tool cannot switch providers, so it silently spawns parallel high-tier Codex threads (even if labeled `antigravity_*`), multiplying quota burn on the same ChatGPT Plus account until it hits a session limit.
 - **Always** launch real cross-provider workers externally from the host orchestrator (e.g. `orca agent launch --agent antigravity ...`), keeping the top-tier coordinator strictly as a single low-token planner/reviewer.
 
+## 7. Fail-Closed Orca Auto-Archive, Subagent Release & CLI Gap Fallback
+
+- **Preview retired tabs & stuck `Failed` badges (read-only)**:
+  ```bash
+  node scripts/orca-rollover-hook.mjs preview-cleanup --worktree tools
+  ```
+- **Fail-closed retirement rules** (`scripts/orca-rollover-hook.mjs` & `scripts/orca-archive-adapter.example.mjs`):
+  - **No physical deletion (`HOST_CONTRACT.md`)**: Never calls destructive session deletion; transcripts remain readable via `orca agent read <id>`.
+  - **Confirmed healthy successor required**: Refuses to close/archive a retired session unless a distinct `supersededBy` session is confirmed open, healthy (`outcome !== "failure"`), not still launching, bound to the matching worktree, and backed by a verified handoff file.
+  - **Subagent & terminal release**: Closes retired `terminal` tabs via `orca terminal close --terminal <handle> --tab --json` and releases settled supervised workers via `orca orchestration worker-release --dispatch <id> --json`, while skipping `DEFAULT_PROTECTED_SESSION_IDS`, `working`/`running`/`streaming` sessions, and user-retained (`worker-keep-open`) workers.
+  - **Documented Orca CLI gaps & clean fallback**:
+    - `ORCA_CHAT_CLOSE_UNAVAILABLE`: Orca's CLI currently exposes `orca chat rename` (`agentSession.rename`) only; closing `structured-agent-session-*` tabs (`agent_session_tabs`) is renderer-owned. Until `orca chat close` / `orca chat archive` lands upstream, the adapter falls back non-destructively to a compact `[已归档] <title>` rename while keeping active session titles calm and clean (no `[接N]` clutter).
+    - `ORCA_CHAT_DISMISS_FAILURE_UNAVAILABLE`: Orca workspace cards bubble up a red `Failed` badge from any open row in `agent_session_tabs` whose `lastTurn.outcome === "failure"`. `preview-cleanup` pinpoints the exact retired session IDs causing the badge so they can be closed once in the Orca UI without deleting history.
+
 ---
 
 <a id="中文配置指南"></a>

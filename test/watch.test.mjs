@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runWatchTick } from "../src/watch.mjs";
+import { runWatchTick, startWatcher } from "../src/watch.mjs";
 import { searchTranscript } from "../src/trusted-core.mjs";
 
 const IDLE_OUTPUT = "assistant: Done. All tests pass.\n──────────\n› \n──────────\n";
@@ -147,6 +147,48 @@ test("watch keeps old window open if successor launch fails", () => {
     assert.equal(res.reason, "SUCCESSOR_LAUNCH_FAILED");
     assert.equal(res.archived, false);
     assert.equal(archived, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch never archives when successor reports failure, skip, or dry-run", () => {
+  const dir = mkTmpDir("cb-watch-");
+  try {
+    const pid = { pid: 4242, name: "node.exe", createdAtMs: 1700000000000, cmdLine: "node worker.js" };
+    for (const response of [
+      { ok: false, supersededBy: "not-started" },
+      { ok: true, dryRun: true },
+      { ok: true, skipped: true },
+      { ok: true, skipped: "true" },
+      { ok: true, stdout: '{"ok":true,"dryRun":1}' },
+      { ok: true, stdout: '{"ok":true,"supersededBy":{}}' },
+      { ok: true, stdout: "{bad" },
+      { ok: true, stdout: '{"skipped":true,"supersededBy":"skipped"}' },
+      { ok: true, stdout: '{"ok":false,"batonId":"bad-id"}' },
+      { ok: true, stdout: JSON.stringify({ ok: false, supersededBy: "unlaunched" }) },
+      { ok: true, stdout: JSON.stringify({ ok: true, dryRun: true }) },
+    ]) {
+      let archived = false;
+      const res = runWatchTick({
+        session: { sessionId: "unconfirmed", tokens: 92400, output: IDLE_OUTPUT },
+        cwd: dir,
+        handoffDir: path.join(dir, ".handoff"),
+        threshold: 90000,
+        apply: true,
+        freeRamBytes: 8 * GiB,
+        expectedPid: pid,
+        currentPid: pid,
+        onRollover: () => response,
+        archiveOld: () => { archived = true; return { ok: true }; },
+      });
+      assert.equal(res.action, "rollover_failed");
+      assert.match(res.reason, /^SUCCESSOR_(NOT_CONFIRMED|LAUNCH_FAILED)$/);
+      assert.equal(res.summary.batonId, null);
+      assert.equal(res.archived, false);
+      assert.equal(res.summary.supersededBy, null);
+      assert.equal(archived, false);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -403,6 +445,36 @@ test("watch records transcript export failure without crashing rollover", () => 
     assert.equal(res.successorOk, true);
     assert.equal(res.transcriptExported, false);
     assert.match(res.transcriptExportReason, /^TRANSCRIPT_EXPORT_FAILED:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watcher reports bad status as blocked and retries after it becomes valid", async () => {
+  const dir = mkTmpDir("cb-watch-retry-");
+  const statusFile = path.join(dir, "status.json");
+  const abort = new AbortController();
+  fs.writeFileSync(statusFile, "{");
+  const ticks = [];
+  try {
+    await startWatcher({
+      statusFile,
+      threshold: 90000,
+      intervalMs: 50,
+      signal: abort.signal,
+      onTick(res) {
+        ticks.push(res);
+        if (ticks.length === 1) {
+          fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "retry", tokens: 10 }));
+        } else {
+          abort.abort();
+        }
+      },
+    });
+    assert.equal(ticks[0].action, "blocked");
+    assert.equal(ticks[0].reason, "WATCH_TICK_ERROR");
+    assert.equal(ticks[1].action, "none");
+    assert.equal(ticks[1].reason, "BELOW_THRESHOLD");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

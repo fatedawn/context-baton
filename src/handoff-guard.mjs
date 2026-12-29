@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { redactSecretsAndPii } from "./redaction.mjs";
 
 const GiB = 1024 ** 3;
 const DEFAULT_LOCK_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
@@ -237,11 +238,12 @@ export function withRotationLock(root, fn, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS,
 }
 
 export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_RELEASE_CAP) {
-  if (!runId) return [];
+  if (!runId || !Array.isArray(workers) || !Number.isInteger(cap) || cap <= 0) return [];
   const ids = [
     ...new Set(
       workers
         .filter((w) => {
+          if (!w?.dispatchId || !w.resource) return false;
           const r = w.resource;
           const p = w.projection;
           return (
@@ -263,34 +265,11 @@ export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_R
         .map((w) => w.dispatchId)
     ),
   ];
-  return Number.isFinite(cap) && cap > 0 ? ids.slice(0, cap) : ids;
+  return ids.slice(0, cap);
 }
 
 export function redactSecrets(input) {
-  if (typeof input !== "string" || !input) return "";
-  return input
-    // PEM private key blocks (multiline)
-    .replace(
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-      "<REDACTED_PRIVATE_KEY>"
-    )
-    // URLs with embedded credentials (e.g. https://user:pass@host, postgres://user:pass@host)
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/g, "$1<REDACTED>:<REDACTED>@")
-    // Known provider API keys & tokens
-    .replace(
-      /\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_\-]{20,})\b/g,
-      "<REDACTED_KEY>"
-    )
-    // Bare JWTs (header.payload.signature)
-    .replace(/\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b/g, "<REDACTED_JWT>")
-    // Bearer headers & tokens
-    .replace(/(\bAuthorization\s*[:=]\s*Bearer\s+)[^\s"'`,;]+/gi, "$1<REDACTED>")
-    .replace(/(\bBearer\s+)[A-Za-z0-9._\-]{16,}/gi, "$1<REDACTED>")
-    // Common credential key/value pairs
-    .replace(
-      /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret|cookie|set-cookie)\s*[:=]\s*["']?)[^\s"'`,;&]+/gi,
-      "$1<REDACTED>"
-    );
+  return redactSecretsAndPii(input);
 }
 
 function redactDeep(value, seen = new WeakSet()) {

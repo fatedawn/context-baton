@@ -1,6 +1,6 @@
 {
   "name": "context-baton",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Cut AI coding token burn by 55%-97% without losing context. Smart, zero-dependency session rollover, auto-watcher & safe archive for Orca & T3 Code.",
   "type": "module",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "bin/",
     "src/",
     "scripts/",
-    "docs/",
+    "docs/bench-watch-rss-30m.csv",
     "README.md",
     "README.en.md",
     "README.zh-CN.md",
@@ -48,7 +48,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check bin/context-baton.mjs && node --check src/core.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/dashboard.mjs && node --check src/session-start-hook.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs && node --check scripts/session-start-hook.mjs && node --check scripts/orca-archive-adapter.example.mjs"
+    "check": "node --check bin/context-baton.mjs && node --check src/core.mjs && node --check src/redaction.mjs && node --check src/handoff-guard.mjs && node --check src/session-fsm.mjs && node --check src/rollover-core.mjs && node --check src/watch.mjs && node --check src/trusted-core.mjs && node --check src/dashboard.mjs && node --check src/session-start-hook.mjs && node --check src/adapters/t3-code.mjs && node --check scripts/bench-model.mjs && node --check scripts/session-start-hook.mjs && node --check scripts/orca-rollover-hook.mjs && node --check scripts/orca-archive-adapter.example.mjs && node --check scripts/bench-rollover.mjs && node --check scripts/bench-watch-rss.mjs"
   },
   "keywords": [
     "agent-orchestration",

@@ -7,16 +7,16 @@
 *Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#empirical-verification)
+[![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#empirical-verification)
 
 [简体中文](./README.md) · [English](./README.en.md) · [Setup](./SETUP.md)
 
 </div>
 
-![context-baton v1.3.1 real Orca split-pane window-switch demo](./docs/context-baton-v131-real.gif)
+![context-baton v1.3.1 real Orca split-pane window-switch demo](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/context-baton-v131-real.gif)
 
 <p align="center"><sub>18s real isolated Orca split-pane recording (0-PII, live v1.3.1 CLI output)</sub></p>
 
@@ -31,7 +31,13 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 | **Worker execution (51 turns)** | `4,855,200` (`4.86M`) | `2,545,800` (`2.55M`, 2 rollovers) | **-47.6%** |
 | **Prompt cache 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **-55.2% at all rates** |
 
-![How context-baton saves 55%-97% AI coding tokens](./docs/hero-relay.jpg)
+![How context-baton saves 55%-97% AI coding tokens](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.jpg)
+
+## Handoff confirmation in v1.5.0
+
+Launch commands passed to `--on-rollover-cmd` must now print a JSON receipt such as `{"ok":true,"supersededBy":"session-2"}`. Skips, dry runs, failures and malformed output leave the source session open. Use `--require-confirmed-successor` to require a distinct new session ID before archiving.
+
+If the status file is unreadable, `watch` reports the error and retries on its next tick.
 
 ## What's New in v1.4.0
 
@@ -88,7 +94,7 @@ npx --yes github:fatedawn/context-baton snapshot . >> .handoff/next.md
 
 Open a fresh chat window and paste `.handoff/next.md` to continue with verified repo state and zero leaked secrets.
 
-![Token Savings by Layer](./docs/token-savings.svg)
+![Token Savings by Layer](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/token-savings.svg)
 
 ## Tested & Supported Hosts
 
@@ -147,7 +153,7 @@ if (check.safeToRollover) {
 
 | Metric | Result | Source |
 |---|---|---|
-| Unit, CLI & security tests (incl. T3 Code adapter) | **106 / 106 passed**, 0 failed | `node --test` |
+| Unit, CLI & security tests (incl. T3 Code adapter) | **128 / 128 passed**, 0 failed | `node --test` |
 | Stale `agy.exe` reap (multi-window parallel runs, Windows) | `18 -> 1`, **+3.33 GB** free RAM | Real run (PID-verified safe reap) |
 | Full idle cleanup (multi-window parallel runs, Windows) | **53** stopped, commit **85.4% -> 73.0%** (`-5.76 GiB`) | Real run (PID-verified safe reap) |
 | 60-turn single vs. 90K rollover | `6.44M -> 2.88M` (**-55.2%**) | `node scripts/bench-model.mjs` |

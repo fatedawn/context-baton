@@ -118,6 +118,10 @@ function buildSummaryEnv(summary) {
     CONTEXT_BATON_HANDOFF_PATH: summary.handoffPath ? String(summary.handoffPath) : "",
     CONTEXT_BATON_DECISION_COUNT: String(summary.decisionCount ?? 0),
     CONTEXT_BATON_ARCHIVED_AT: summary.archivedAt ? String(summary.archivedAt) : "",
+    CONTEXT_BATON_HANDOFF_CONFIRMED:
+      summary.handoffConfirmed === null || summary.handoffConfirmed === undefined
+        ? ""
+        : String(Boolean(summary.handoffConfirmed)),
   };
 }
 
@@ -175,6 +179,7 @@ export function runWatchTick({
   freeRamBytes = os.freemem(),
   onRollover = null,
   archiveOld = null,
+  requireConfirmedSuccessor = false,
   transcriptExport = null,
   transcriptTrustBoundary = "external_log",
   scope = null,
@@ -373,7 +378,7 @@ export function runWatchTick({
   const effectiveCurrentPid = currentPid ?? src.currentPid ?? null;
   const summaryBase = {
     title: redactSecrets(title),
-    supersededBy: src.supersededBy ?? src.nextSessionId ?? null,
+    supersededBy: onRollover ? null : (src.supersededBy ?? src.nextSessionId ?? null),
     batonId: src.batonId ?? src.baton_id ?? null,
     generation: Number.isFinite(Number(src.generation)) ? Number(src.generation) : null,
     handoffPath,
@@ -426,24 +431,45 @@ export function runWatchTick({
   }
 
   // 6b. Launch successor window via safe hook/execFileSync array (no raw shell)
-  let successor = { ok: false, skipped: true };
+  let successorMeta = {};
   if (onRollover) {
     try {
       const rolloverEnv = buildSummaryEnv(summaryBase);
       const res = typeof onRollover === "function"
         ? runCommandSpec(onRollover, [handoffPath, summaryBase], effectiveCwd)
         : runCommandSpec(onRollover, [handoffPath, JSON.stringify(summaryBase)], effectiveCwd, rolloverEnv);
-      successor = res && typeof res === "object" ? { ...res, ok: res.ok !== false } : { ok: Boolean(res) };
-      if (successor.supersededBy && !summaryBase.supersededBy) {
-        summaryBase.supersededBy = String(successor.supersededBy);
-      } else if (typeof successor.stdout === "string" && successor.stdout.startsWith("{") && !summaryBase.supersededBy) {
-        try {
-          const parsedOut = JSON.parse(successor.stdout);
-          if (parsedOut?.supersededBy) summaryBase.supersededBy = String(parsedOut.supersededBy);
-          if (parsedOut?.batonId && !summaryBase.batonId) summaryBase.batonId = String(parsedOut.batonId);
-        } catch {}
+      const successor = res && typeof res === "object" ? res : { ok: res === true };
+      successorMeta = typeof successor.stdout === "string"
+        ? JSON.parse(successor.stdout.trim())
+        : successor;
+      const dryRun = successor.dryRun || successorMeta?.dryRun;
+      const skipped = successor.skipped || successorMeta?.skipped;
+      const id = successorMeta?.supersededBy;
+      if (successor.ok !== true || successorMeta?.ok !== true || dryRun || skipped ||
+          (id != null && (typeof id !== "string" || !id.trim()))) {
+        return {
+          action: "rollover_failed",
+          reason: dryRun || skipped ? "SUCCESSOR_NOT_CONFIRMED" : "SUCCESSOR_LAUNCH_FAILED",
+          archiveReason: dryRun ? "SUCCESSOR_DRY_RUN" : "SUCCESSOR_NOT_CONFIRMED",
+          sessionId,
+          tokens,
+          threshold: resolvedThreshold,
+          handoffPath,
+          transcriptExported,
+          transcriptPath,
+          transcriptSeq,
+          transcriptExportReason,
+          archived: false,
+          summary: summaryBase,
+          apply: true,
+        };
       }
-    } catch (err) {
+      if (id) summaryBase.supersededBy = id.trim();
+      if (successorMeta.batonId && !summaryBase.batonId) summaryBase.batonId = String(successorMeta.batonId);
+      if ("handoffConfirmed" in successorMeta) summaryBase.handoffConfirmed = successorMeta.handoffConfirmed === true;
+      if ("successorHealthy" in successorMeta) summaryBase.successorHealthy = successorMeta.successorHealthy === true;
+      if (successorMeta.promptOutcome !== undefined) summaryBase.promptOutcome = successorMeta.promptOutcome;
+    } catch {
       return {
         action: "rollover_failed",
         reason: "SUCCESSOR_LAUNCH_FAILED",
@@ -457,18 +483,32 @@ export function runWatchTick({
         transcriptExportReason,
         archived: false,
         summary: summaryBase,
-        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+        error: "Successor hook failed or returned invalid JSON",
         apply: true,
       };
     }
   }
 
-  // 7. Close/archive old window ONLY if successor succeeded AND PID identity verified
+  // 7. Close/archive old window ONLY if successor succeeded, is confirmed healthy, AND PID identity verified
   let archived = false;
   let archiveReason = "NOT_REQUESTED";
   if (archiveOld) {
-    if (!onRollover || !successor.ok) {
+    const mustConfirmSuccessor =
+      Boolean(requireConfirmedSuccessor) ||
+      successorMeta?.mode === "on-rollover" ||
+      successorMeta?.requireConfirmedSuccessor === true;
+    const confirmedSuccessorId = String(summaryBase.supersededBy || "").trim();
+
+    if (!onRollover) {
       archiveReason = "SUCCESSOR_NOT_CONFIRMED";
+    } else if (summaryBase.handoffConfirmed === false) {
+      archiveReason = "SUCCESSOR_HANDOFF_UNCONFIRMED";
+    } else if (summaryBase.successorHealthy === false) {
+      archiveReason = "SUCCESSOR_UNHEALTHY";
+    } else if (confirmedSuccessorId && confirmedSuccessorId === sessionId) {
+      archiveReason = "SELF_SUPERSESSION_FORBIDDEN";
+    } else if (mustConfirmSuccessor && !confirmedSuccessorId) {
+      archiveReason = "MISSING_CONFIRMED_SUCCESSOR";
     } else {
       const pidCheck = verifyPidIdentity(effectiveExpectedPid, effectiveCurrentPid);
       if (!pidCheck.ok) {
@@ -488,16 +528,17 @@ export function runWatchTick({
               } catch {}
             }
             if (parsedOut && typeof parsedOut === "object" && ("ok" in parsedOut || "skipped" in parsedOut)) {
-              archived = parsedOut.ok === true && parsedOut.skipped !== true;
+              archived = aRes.ok !== false && !aRes.skipped && !aRes.dryRun &&
+                parsedOut.ok === true && !parsedOut.skipped && !parsedOut.dryRun && parsedOut.archived !== false;
               archiveReason = archived
                 ? (parsedOut.reason ? String(parsedOut.reason) : "ARCHIVED")
                 : (parsedOut.reason ? `ARCHIVE_SKIPPED:${parsedOut.reason}` : "ARCHIVE_DECLINED");
             } else {
-              archived = aRes.ok !== false && aRes.skipped !== true;
+              archived = aRes.ok === true && !aRes.skipped && !aRes.dryRun && aRes.archived !== false && !aRes.stdout;
               archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
             }
           } else {
-            archived = Boolean(aRes);
+            archived = aRes === true;
             archiveReason = archived ? "ARCHIVED" : "ARCHIVE_DECLINED";
           }
         } catch (err) {
@@ -508,6 +549,7 @@ export function runWatchTick({
     }
   }
 
+  if (!archived) summaryBase.archivedAt = null;
   return {
     action: "rolled_over",
     reason: "OK",
@@ -520,7 +562,7 @@ export function runWatchTick({
     transcriptPath,
     transcriptSeq,
     transcriptExportReason,
-    successorOk: Boolean(successor.ok && !successor.skipped),
+    successorOk: Boolean(onRollover),
     archived,
     archiveReason,
     summary: summaryBase,
@@ -540,7 +582,17 @@ export async function startWatcher({
 } = {}) {
   const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 50 ? intervalMs : DEFAULT_INTERVAL_MS;
   const runOne = () => {
-    const res = runWatchTick(tickOpts);
+    let res;
+    try {
+      res = runWatchTick(tickOpts);
+    } catch (err) {
+      res = {
+        action: "blocked",
+        reason: "WATCH_TICK_ERROR",
+        error: redactSecretsAndPii(err instanceof Error ? err.message : String(err)),
+        apply: Boolean(tickOpts.apply),
+      };
+    }
     if (typeof onTick === "function") onTick(res);
     return res;
   };

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-30
+
+- Share the same redaction rules for handoff, dashboard and transcript data. Keep the v1 API and exclude demo media from npm packages.
+- Ship the pure handoff core alongside the portable Orca adapter. Existing v1 exports remain available.
+- Watch requires a positive launch result. Launch commands must print a JSON object with `ok: true`. Skipped, dry-run and malformed results leave the source session open.
+- A bad status file blocks one tick. Watch reports the error and retries on the next tick.
+- Reuse parsed transcript lines, add reproducible benchmarks and include timestamps and levels in watch output.
+- Reject invalid worker cleanup limits and label the dashboard search field.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added

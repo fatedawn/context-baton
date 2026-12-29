@@ -7,16 +7,16 @@
 *让 Orca 与 T3 Code 的长任务一直保持轻量高速，在上下文膨胀前自动安全切窗并交接。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
-[![Tests](https://img.shields.io/badge/tests-106%20passed-success.svg)](#实证与快速开始)
+[![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#实证与快速开始)
 
 [简体中文](./README.md) · [English](./README.en.md) · [使用指南](./SETUP.md)
 
 </div>
 
-![context-baton v1.3.1 真实 Orca 分屏切窗交接演示](./docs/context-baton-v131-real.gif)
+![context-baton v1.3.1 真实 Orca 分屏切窗交接演示](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/context-baton-v131-real.gif)
 
 <p align="center"><sub>18 秒真实 Orca 隔离窗口分屏切窗录屏（0-PII，实跑 v1.3.1 CLI）</sub></p>
 
@@ -31,7 +31,13 @@
 | **子代理执行（51 轮）** | `4,855,200`（`4.86M`） | `2,545,800`（`2.55M`，2 次切窗） | **-47.6%** |
 | **Prompt Cache 命中率 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **均保持 -55.2%** |
 
-![context-baton 如何省下 55%–97% AI 编程 Token](./docs/hero-relay.zh-CN.jpg)
+![context-baton 如何省下 55%–97% AI 编程 Token](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.zh-CN.jpg)
+
+## v1.5.0 交接确认
+
+`--on-rollover-cmd` 现在必须输出一条成功的 JSON 记录，例如 `{"ok":true,"supersededBy":"session-2"}`。跳过、演练、失败或无效输出都会保留原会话。启用 `--require-confirmed-successor` 后，归档前还要检查新会话 ID 与原 ID 不同。
+
+状态文件无法读取时，`watch` 报告本轮错误，下轮自动重试。
 
 ## v1.4.0 更新亮点
 
@@ -65,7 +71,7 @@ npx --yes github:fatedawn/context-baton demo
 >
 > **绝不碰什么：** 绝不读取或修改 `auth.json` 及任何服务商凭据 · **0** 外网请求 · 默认绝不杀掉活跃进程 · **0** 运行时依赖。
 
-![各层 Token 节省对比](./docs/token-savings.zh-CN.svg)
+![各层 Token 节省对比](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/token-savings.zh-CN.svg)
 
 ## 已实测支持的宿主
 
@@ -103,6 +109,28 @@ context-baton redact               # 从 stdin 或文件脱敏敏感凭据
 context-baton bench                # 复现 Token 节省估算模型
 ```
 
+## Watch 输出与性能复现
+
+下面的状态文件只含合成数据；默认 dry-run，不启动/归档会话，也不写交接文件：
+
+```bash
+printf '%s\n' '{"sessionId":"example-1","tokens":205000,"output":"assistant: Done.\n──────────\n› \n──────────\n"}' > /tmp/context-baton-status.json
+context-baton watch --status /tmp/context-baton-status.json --once --json
+# JSONL: timestamp（ISO 8601）、level、sessionId、action、reason、tokens 等
+context-baton watch --status /tmp/context-baton-status.json --once
+# 人类可读日志也包含时间、级别和会话 ID
+node scripts/bench-rollover.mjs 1000 300
+node scripts/bench-rollover.mjs 10000 300
+node --cpu-prof scripts/bench-rollover.mjs 1000 300
+node scripts/bench-watch-rss.mjs 30  # 每分钟采样 RSS / heap，30 分钟
+```
+
+`watch` 读取指定状态文件或传入的单个会话对象，不扫描会话目录；1k/10k 指提供给重复启动门禁的会话数组规模，而非磁盘目录大小。截图来自合成会话看板，不含真实会话数据：
+
+![会话看板桌面浅色](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/screenshots/dashboard-desktop-light.png)
+
+其余视图：[桌面深色](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/screenshots/dashboard-desktop-dark.png) · [窄屏浅色](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/screenshots/dashboard-mobile-light.png) · [窄屏深色](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/screenshots/dashboard-mobile-dark.png)。
+
 ## T3 Code 接入示例
 
 ```js
@@ -122,7 +150,7 @@ if (check.safeToRollover) {
 
 | 指标 | 结果 | 来源 |
 |---|---|---|
-| 单元、CLI 与安全测试（含 T3 Code 适配器） | **106 / 106 通过**，0 失败 | `node --test` |
+| 单元、CLI 与安全测试（含 T3 Code 适配器） | **128 / 128 通过**，0 失败 | `node --test` |
 | 闲置 `agy.exe` 回收（多窗口并行） | `18 -> 1`，释放 **+3.33 GB** 内存 | Windows 实测（PID 核验安全回收） |
 | 全面闲置清理（多窗口并行） | 停掉 **53** 个，提交内存 **85.4% -> 73.0%（-5.76 GiB）** | Windows 实测（PID 核验安全回收） |
 | 60 轮单窗口 vs. 90K 切窗 | `6.44M -> 2.88M`（**-55.2%**） | `node scripts/bench-model.mjs` |

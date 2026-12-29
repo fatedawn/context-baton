@@ -383,6 +383,7 @@ export function renderDashboardHtml(data) {
   </div>
 
   <div class="controls">
+    <label for="search">Search dashboard</label>
     <input id="search" type="search" placeholder="Search sessions, archive paths, decisions, or redacted transcripts..." autocomplete="off">
     <select id="stateFilter" aria-label="Filter by session state">
       <option value="all">All states</option>

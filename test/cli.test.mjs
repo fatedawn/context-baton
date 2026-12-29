@@ -13,7 +13,11 @@ const BIN = path.resolve(__dirname, "..", "bin", "context-baton.mjs");
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8")).version;
 
 function runCli(args, input) {
-  return execFileSync(process.execPath, [BIN, ...args], {
+  // Keep watch fixtures independent of host load. The guard tests cover low memory.
+  const preloads = args[0] === "watch"
+    ? ["--import", "data:text/javascript,import os from 'node:os'%3B os.freemem=()=>8*1024**3"]
+    : [];
+  return execFileSync(process.execPath, [...preloads, BIN, ...args], {
     encoding: "utf8",
     input,
     stdio: [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
@@ -177,7 +181,11 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
       "--expected-pid-file", expectedPidPath,
       "--current-pid-file", currentPidPath,
     ]);
-    assert.equal(JSON.parse(dryOut).action, "would_rollover");
+    const dryRecord = JSON.parse(dryOut);
+    assert.equal(dryRecord.action, "would_rollover");
+    assert.equal(dryRecord.level, "info");
+    assert.equal(dryRecord.sessionId, "sess-a");
+    assert.ok(!Number.isNaN(Date.parse(dryRecord.timestamp)));
     assert.equal(fs.existsSync(logPath), false);
     assert.equal(fs.existsSync(hoDir), false);
 
