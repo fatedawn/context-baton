@@ -341,6 +341,12 @@ test("watch passes structured summary payload to rollover and archive hooks", ()
     const res = runWatchTick({
       session: {
         sessionId: "s10",
+        orcaSessionId: "chat-10",
+        orcaWorktreeId: "repo::/src",
+        driver: "codex",
+        kind: "chat",
+        model: "custom/model",
+        reasoningEffort: "ultra",
         title: "Refactor parser",
         batonId: "baton-10",
         generation: 2,
@@ -369,6 +375,13 @@ test("watch passes structured summary payload to rollover and archive hooks", ()
     assert.equal(res.archived, true);
     assert.equal(rolloverSummary.title, "Refactor parser");
     assert.equal(rolloverSummary.batonId, "baton-10");
+    assert.equal(rolloverSummary.sessionId, "s10");
+    assert.equal(rolloverSummary.orcaSessionId, "chat-10");
+    assert.equal(rolloverSummary.worktreeId, "repo::/src");
+    assert.equal(rolloverSummary.driver, "codex");
+    assert.equal(rolloverSummary.kind, "chat");
+    assert.equal(rolloverSummary.model, "custom/model");
+    assert.equal(rolloverSummary.effort, "ultra");
     assert.equal(rolloverSummary.generation, 2);
     assert.equal(rolloverSummary.decisionCount, 4);
     assert.equal(rolloverSummary.archivedAt, null);
@@ -571,6 +584,27 @@ test("watcher stops after a successful rollover instead of relaunching the same 
     });
     assert.equal(result.action, "rolled_over");
     assert.equal(launches, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch prevents repeat Orca launches after an uncertain result and limits hook diagnostics", () => {
+  const dir = mkTmpDir("cb-orca-repeat-");
+  try {
+    const opts = {
+      session: { sessionId: "native", orcaSessionId: "orca", model: "sk-abcdefghijklmnop", tokens: 220000, output: IDLE_OUTPUT },
+      cwd: dir, apply: true, freeRamBytes: 8 * GiB, totalRamBytes: 16 * GiB,
+      onRollover: [process.execPath, "-e", "console.log(JSON.stringify({error: 'SOURCE_NOT_SETTLED', detail: 'private'})); process.exitCode=1"],
+    };
+    const result = runWatchTick(opts);
+    assert.equal(result.hookError, "SOURCE_NOT_SETTLED");
+    assert.equal(result.summary.model, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private|sk-abcdefghijklmnop/);
+    opts.session.tokens += 8000;
+    opts.session.sessionId = "changed-provider-thread";
+    opts.session.orcaSessionId = "orca_session_id:orca";
+    assert.equal(runWatchTick(opts).reason, "HANDOFF_EXISTS");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -197,7 +197,8 @@ export function runWatchTick({
   now = Date.now(),
 } = {}) {
   const src = session ?? (statusFile ? JSON.parse(fs.readFileSync(statusFile, "utf8")) : {});
-  const sessionId = String(src.sessionId || src.id || "session-unknown");
+  const orcaId = typeof src.orcaSessionId === "string" ? src.orcaSessionId.trim().replace(/^orca_session_id:/, "").trim() : "";
+  const sessionId = orcaId || String(src.sessionId || src.id || "session-unknown");
   const title = String(src.title || sessionId);
   const tokens = Object.hasOwn(src, "currentContextTokens")
     ? src.currentContextTokens
@@ -367,8 +368,11 @@ export function runWatchTick({
 
   // 5. 0-token git snapshot + atomic secret-scrubbed 6-section handoff
   const gitSnapshot = collectGitSnapshot(effectiveCwd);
-  const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "session";
-  const handoffPath = path.join(handoffDir, `handoff-${safeId}.md`);
+  const handoffFor = (id) => path.join(handoffDir, `handoff-${String(id).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "session"}.md`);
+  const handoffPath = handoffFor(sessionId);
+  if (onRollover && src.orcaSessionId && src.sessionId && fs.existsSync(handoffFor(src.sessionId))) {
+    return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath: handoffFor(src.sessionId), apply };
+  }
   const markdown = buildHandoffMarkdown({
     sessionId,
     title,
@@ -378,15 +382,25 @@ export function runWatchTick({
     gitSnapshot,
     nextSteps,
   });
-  if (!writeFileAtomic(handoffPath, markdown, statusFile && onRollover)) {
+  if (!writeFileAtomic(handoffPath, markdown, onRollover && (statusFile || src.orcaSessionId))) {
     return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath, apply };
   }
 
   // 6. Build structured summary payload
   const effectiveExpectedPid = expectedPid ?? src.expectedPid ?? null;
   const effectiveCurrentPid = currentPid ?? src.currentPid ?? null;
+  // Forward only explicit, unredacted launch settings. Never turn a secret into a model selector.
+  const setting = (value) => typeof value === "string" && redactSecrets(value) === value ? value : undefined;
   const summaryBase = {
     title: redactSecrets(title),
+    sessionId: setting(src.sessionId),
+    orcaSessionId: setting(orcaId || undefined),
+    driver: setting(src.driver ?? src.agent ?? driver),
+    kind: setting(src.kind),
+    worktreeId: setting(src.worktreeId ?? src.orcaWorktreeId),
+    model: setting(src.model ?? model),
+    effort: setting(src.effort ?? src.reasoningEffort),
+    reasoningEffort: setting(src.reasoningEffort),
     supersededBy: onRollover ? null : (src.supersededBy ?? src.nextSessionId ?? null),
     batonId: src.batonId ?? src.baton_id ?? null,
     generation: Number.isFinite(Number(src.generation)) ? Number(src.generation) : null,
@@ -478,9 +492,15 @@ export function runWatchTick({
       if ("handoffConfirmed" in successorMeta) summaryBase.handoffConfirmed = successorMeta.handoffConfirmed === true;
       if ("successorHealthy" in successorMeta) summaryBase.successorHealthy = successorMeta.successorHealthy === true;
       if (successorMeta.promptOutcome !== undefined) summaryBase.promptOutcome = successorMeta.promptOutcome;
-    } catch {
+    } catch (err) {
+      let hookError;
+      try {
+        const code = JSON.parse(err.stdout).error;
+        if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,64}$/.test(code)) hookError = code;
+      } catch {}
       return {
         action: "rollover_failed",
+        hookError,
         reason: "SUCCESSOR_LAUNCH_FAILED",
         sessionId,
         tokens,

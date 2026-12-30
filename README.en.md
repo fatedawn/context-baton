@@ -3,7 +3,7 @@
 Pass a short, verified task summary to the next coding session. Runs locally with Node.js 20+ and no runtime dependencies.
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.8.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.8.2-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 

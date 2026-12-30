@@ -88,8 +88,8 @@ if (args[0] === "agent-context") {
   out({ok: true, result: changed ? state.after : state.before});
 } else if (cmd2 === "agent show") {
   const idArg = (args.find((a) => a.startsWith("orca_session_id:")) || args[2] || "").replace(/^orca_session_id:/, "");
-  const hit = (state.agents || []).find((a) => a.orcaSessionId === idArg);
-  out({ ok: true, result: { orcaSessionId: idArg, kind: hit?.kind || "chat", places: hit ? [hit] : [] } });
+  const places = (state.agents || []).filter((a) => a.orcaSessionId === idArg);
+  out({ ok: true, result: { orcaSessionId: idArg, kind: places[0]?.kind || "chat", places } });
 } else if (cmd2 === "agent launch") {
   if (state.launchError) {
     out({ ok: false, error: state.launchError }, state.launchExitCode ?? 0);
@@ -105,7 +105,7 @@ if (args[0] === "agent-context") {
       worktreeId: state.defaultWorktreeId || "repo1::D:/proj/alpha",
       operationId: "1798170000000-0123456789abcdef0123456789abcdef",
       receipt: { detail: "opened chat" },
-      prompt: { outcome: "submitted" },
+      prompt: { outcome: "journaled", messageId: "msg-1" },
     },
   };
   if (state.autoRegisterLaunchedAgent && launched?.result?.outcome?.sessionId) {
@@ -779,6 +779,115 @@ test("fail-closed resource release: refuses to close protected, active, or uncon
   }
 });
 
+function rolloverFixture(t) {
+  const dir = mkTmpDir("cb-inherit-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mock = writeMockOrcaCli(dir);
+  const file = path.join(dir, "handoff.md");
+  fs.writeFileSync(file, "fixture");
+  const source = {
+    orcaSessionId: "original", kind: "chat", agent: "codex", state: "done",
+    worktreeId: `repo::${dir}`, title: "Source task",
+  };
+  const neighbor = { ...source, orcaSessionId: "neighbor", agent: "antigravity" };
+  function run(summary = {}, state = {}, env = {}, flags = []) {
+    mock.clearCalls();
+    mock.setState({ agents: [neighbor, source], defaultWorktreeId: source.worktreeId, ...state });
+    return runHook(["on-rollover", file, JSON.stringify({
+      orcaSessionId: "original", model: "gpt-6-astra", effort: "ultra", ...summary,
+    }), "--orca-exe", mock.cliPath, "--cwd", dir, ...flags], env);
+  }
+  return { mock, source, neighbor, run };
+}
+
+test("Orca rollover launches from the exact source with its model, effort and surface", (t) => {
+  const { mock, source, run } = rolloverFixture(t);
+  for (const kind of ["chat", "terminal"]) {
+    const terminal = kind === "terminal";
+    const { payload } = terminal
+      ? run({ model: "provider/model-id", effort: undefined, reasoningEffort: "xhigh" }, {
+          agents: [{ ...source, kind, agent: "pi" }],
+          launchResponse: { ok: true, result: {
+            outcome: { kind, handle: "terminal:next" }, prompt: { outcome: "handed-to-terminal" },
+          } },
+        })
+      : run();
+    assert.equal(payload.handoffConfirmed, true);
+    const launch = mock.readCalls().find((args) => args[1] === "launch");
+    const flag = (name) => launch[launch.indexOf(name) + 1];
+    assert.equal(flag("--agent"), terminal ? "pi" : "codex");
+    assert.equal(flag("--model"), terminal ? "provider/model-id" : "gpt-6-astra");
+    assert.equal(flag("--effort"), terminal ? "xhigh" : "ultra");
+    assert.equal(flag("--surface"), kind);
+    assert.equal(flag("--worktree"), `id:${source.worktreeId}`);
+  }
+});
+
+test("Orca preserves explicit levels in model IDs without adding a conflicting effort argument", (t) => {
+  const { mock, source, run } = rolloverFixture(t);
+  for (const [agent, model] of [["antigravity", "example-xhigh"], ["opencode", "vendor/model#level"]]) {
+    const state = { agents: [{ ...source, agent }] };
+    const { payload } = run({ model, effort: undefined }, state);
+    assert.equal(payload.handoffConfirmed, true);
+    const launch = mock.readCalls().find((args) => args[1] === "launch");
+    assert.equal(launch[launch.indexOf("--model") + 1], model);
+    assert.ok(!launch.includes("--effort"));
+    assert.equal(run({ model, effort: "low" }, state).payload.error, "SOURCE_EFFORT_MISMATCH");
+    assert.equal(mock.readCalls().some((args) => args[1] === "launch"), false);
+  }
+});
+
+test("Orca rollover never guesses a source or launches with missing or conflicting settings", (t) => {
+  const { mock, source, neighbor, run } = rolloverFixture(t);
+  const conflict = run({}, {}, {}, ["--session", "orca_session_id:neighbor"]);
+  assert.equal(conflict.payload.error, "SOURCE_SESSION_MISMATCH");
+  assert.deepEqual(mock.readCalls(), []);
+  for (const [summary, state, env] of [
+    [{ orcaSessionId: undefined }],
+    [{}, { agents: [neighbor] }],
+    [{}, { agents: [source, source] }],
+    [{}, { agents: [{ ...source, state: "working" }] }],
+    [{}, { agents: [{ ...source, mainAgentState: "waiting" }] }],
+    [{}, { agents: [{ ...source, model: "different" }] }],
+    [{}, { agents: [{ ...source, effort: "low" }] }],
+    [{ reasoningEffort: "xhigh" }],
+    [{}, { agents: [{ ...source, worktreeId: "wrong::/other" }] }],
+    [{}, { agents: [{ ...source, outcome: "failure" }] }],
+    [{}, { agents: [{ ...source, hostId: "remote" }] }],
+    [{}, { agents: [{ ...source, agent: "" }] }],
+    [{}, {}, { ORCA_PROTECTED_SESSION_IDS: "original" }],
+    [{ model: null }], [{ model: "--unknown" }], [{ effort: "invalid\nvalue" }],
+    [{ effort: undefined }], [{ driver: "claude" }], [{ kind: "terminal" }],
+    [{ worktreeId: "different::/somewhere" }],
+  ]) {
+    const { exitCode, payload } = run(summary, state, env);
+    assert.equal(exitCode, 1);
+    assert.equal(payload.handoffConfirmed, false);
+    assert.match(payload.error, /SOURCE/);
+    assert.ok(mock.readCalls().every((args) => args[1] === "show"));
+  }
+});
+
+test("Orca rollover refuses a changed surface, reused session or rejected preferences without retrying defaults", (t) => {
+  const { mock, run } = rolloverFixture(t);
+  for (const state of [
+    { launchResponse: { ok: true, result: { outcome: { kind: "terminal", handle: "other" } } } },
+    { launchResponse: { ok: true, result: { outcome: { kind: "chat", sessionId: "original" } } } },
+    { launchResponse: { ok: true, result: { outcome: { kind: "chat", sessionId: "other" }, worktreeId: "wrong" } } },
+    { launchResponse: { ok: true, result: { outcome: { kind: "chat", sessionId: "other", handle: "orca_session_id:original" }, prompt: { outcome: "submitted" } } } },
+    ...["not-delivered", "journaled", "unknown", undefined, "handed-to-terminal"].map((outcome) => ({
+      launchResponse: { ok: true, result: { outcome: { kind: "chat", sessionId: "other" }, prompt: { outcome } } },
+    })),
+    { launchError: "invalid_argument", launchExitCode: 1 },
+  ]) {
+    const { exitCode, payload } = run({}, state);
+    assert.equal(exitCode, 1);
+    assert.equal(payload.handoffConfirmed, false);
+    assert.ok(payload.error);
+    assert.deepEqual(mock.readCalls().map((args) => args[1]), ["show", "launch"]);
+  }
+});
+
 test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by default, fail-closed on missing successor, and full apply relay", () => {
   const dir = mkTmpDir("cb-adapter-e2e-");
   try {
@@ -817,6 +926,9 @@ test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by defau
     const dryAdapterTick = runWatchTick({
       session: {
         sessionId: "e2e-old-1",
+        orcaSessionId: "e2e-old-1",
+        model: "gpt-6-astra",
+        effort: "high",
         title: "[接2] E2E service refactor v2",
         tokens: 210000,
         output: IDLE_OUTPUT,
@@ -862,12 +974,15 @@ test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by defau
     const liveAdapterTick = runWatchTick({
       session: {
         sessionId: "e2e-old-1",
+        orcaSessionId: "e2e-old-1",
+        model: "gpt-6-astra",
+        effort: "high",
         title: "[接2] E2E service refactor v2",
         tokens: 210000,
         output: IDLE_OUTPUT,
       },
       cwd: dir,
-      handoffDir: path.join(dir, ".handoff"),
+      handoffDir: path.join(dir, ".handoff-live"),
       apply: true,
       requireConfirmedSuccessor: true,
       freeRamBytes: 8 * GiB,
@@ -883,6 +998,9 @@ test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by defau
     assert.equal(liveAdapterTick.archiveReason, "ARCHIVED");
 
     const liveCalls = mock.readCalls();
+    const launch = liveCalls.find((args) => args[1] === "launch");
+    assert.equal(launch[launch.indexOf("--model") + 1], "gpt-6-astra");
+    assert.equal(launch[launch.indexOf("--effort") + 1], "high");
     // Successor received calm clean title (no `[接3]` / `v3` noise!)
     assert.equal(
       liveCalls.some(

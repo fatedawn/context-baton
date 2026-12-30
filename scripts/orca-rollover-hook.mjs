@@ -80,6 +80,7 @@ export const UNHEALTHY_PROMPT_OUTCOMES = new Set([
   "rejected",
   "dropped",
   "unconfirmed",
+  "not-delivered",
   "error",
   "fenced",
   "timed_out",
@@ -313,7 +314,8 @@ export function extractLaunchOutcome(rawResult) {
       ""
   );
 
-  const orcaSessionId = explicitSessionId || handleSessionId || null;
+  const orcaSessionId = handleSessionId && explicitSessionId && explicitSessionId !== handleSessionId
+    ? null : explicitSessionId || handleSessionId || null;
   const terminalHandle =
     surfaceKind === "terminal"
       ? rawHandle || null
@@ -330,7 +332,10 @@ export function extractLaunchOutcome(rawResult) {
         : null;
 
   const promptHealthy =
-    promptOutcome === null || !UNHEALTHY_PROMPT_OUTCOMES.has(promptOutcome.toLowerCase());
+    // Older Orca chat releases reported "submitted" without a journal ID.
+    (surfaceKind === "chat" && (promptOutcome === "submitted" ||
+      (promptOutcome === "journaled" && typeof promptObj.messageId === "string" && promptObj.messageId.trim() !== ""))) ||
+    (surfaceKind === "terminal" && promptOutcome === "handed-to-terminal");
 
   return {
     orcaSessionId,
@@ -1280,6 +1285,20 @@ export function cleanupSubagentsForSession({
   return { released, fallbackArchived, skipped };
 }
 
+// The agent list may be truncated and a worktree can host several unrelated chats.
+function sourcePlaces(flags, sessionId) {
+  if (flags.mockAgentsFile) {
+    return listOrcaAgents(flags.orcaExe, flags.mockAgentsFile)
+      .filter((a) => stripOrcaSessionPrefix(a.orcaSessionId) === sessionId);
+  }
+  const show = runOrcaJson(flags.orcaExe, [
+    "agent", "show", "orca_session_id:" + sessionId, "--environment", "local", "--json",
+  ], { timeoutMs: 10000 });
+  const places = show?.result?.places;
+  if (!show?.ok || !Array.isArray(places)) throw new Error("SOURCE_LOOKUP_FAILED");
+  return places;
+}
+
 function handleOnRollover({ target, summary, flags, protectedIds }) {
   const handoffPath = sanitizeSingleLine(target || flags.handoff || summary.handoffPath || "");
   if (!handoffPath) {
@@ -1321,38 +1340,70 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     }
   }
 
-  const agents = listOrcaAgents(flags.orcaExe, flags.mockAgentsFile);
-  const { worktreeId: matchedWorktreeId, matchedAgent, skippedProtected } =
-    matchWorktreeByCwd(agents, cwd, protectedIds);
-
-  const worktreeId = flags.worktree || summary.worktreeId || matchedWorktreeId || null;
-  const driver = normalizeDriver(
-    flags.agent || summary.driver || summary.agent || matchedAgent?.agent || "antigravity"
-  );
-  const prompt = sanitizeSingleLine(`Continue from ${handoffPath}`);
-
-  if (!worktreeId) {
-    return {
-      exitCode: flags.dryRun ? 0 : 1,
-      payload: {
-        ok: false,
-        dryRun: flags.dryRun,
-        mode: "on-rollover",
-        handoffConfirmed: false,
-        error: "WORKTREE_NOT_FOUND",
-        cwd,
-        handoffPath,
-        driver,
-        skippedProtected,
-      },
-    };
+  const refuse = (error) => ({
+    exitCode: flags.dryRun ? 0 : 1,
+    payload: { ok: false, dryRun: flags.dryRun, mode: "on-rollover", handoffConfirmed: false, error },
+  });
+  const sessionId = stripOrcaSessionPrefix(summary.orcaSessionId || summary.sessionId || flags.session);
+  if (!sessionId) return refuse("MISSING_SOURCE_SESSION");
+  if (flags.session && stripOrcaSessionPrefix(flags.session) !== sessionId) return refuse("SOURCE_SESSION_MISMATCH");
+  if (protectedIds.has(sessionId)) return refuse("PROTECTED_SOURCE_SESSION");
+  let places;
+  try {
+    places = sourcePlaces(flags, sessionId);
+  } catch {
+    return refuse("SOURCE_LOOKUP_FAILED");
   }
+  if (!places.length) return refuse("SOURCE_SESSION_NOT_FOUND");
+  if (places.length !== 1) return refuse("AMBIGUOUS_SOURCE_SESSION");
+  const [matchedAgent] = places;
+  if (stripOrcaSessionPrefix(matchedAgent?.orcaSessionId) !== sessionId) return refuse("SOURCE_SESSION_MISMATCH");
+  if ((matchedAgent.hostId && matchedAgent.hostId !== "local") || matchedAgent.outcome === "failure" ||
+      !isSettledAgentState(matchedAgent.state) ||
+      (matchedAgent.mainAgentState && !isSettledAgentState(matchedAgent.mainAgentState))) return refuse("SOURCE_NOT_SETTLED");
+
+  const { worktreeId, kind, agent } = matchedAgent;
+  const root = extractWorktreePath(worktreeId);
+  const dir = normalizePath(path.resolve(cwd));
+  if (!worktreeId || (root && dir !== root && !dir.startsWith(root + "/")) || [flags.worktree, summary.worktreeId].some((wt) =>
+    wt && normalizeWorktreeIdentity(wt) !== normalizeWorktreeIdentity(worktreeId)
+  )) return refuse("SOURCE_WORKTREE_MISMATCH");
+  if (!["chat", "terminal"].includes(kind) || [flags.kind, summary.kind].some((k) => k && k !== kind)) {
+    return refuse("SOURCE_SURFACE_MISMATCH");
+  }
+  if (typeof agent !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(agent)) return refuse("INVALID_SOURCE_AGENT");
+  const driver = normalizeDriver(agent);
+  if ([flags.agent, summary.driver, summary.agent].some((d) => d && normalizeDriver(d) !== driver)) {
+    return refuse("SOURCE_AGENT_MISMATCH");
+  }
+  const model = summary.model;
+  const effort = summary.effort ?? summary.reasoningEffort;
+  if (typeof model !== "string" || !model || /^-|[\s\x00-\x1f\x7f]/u.test(model)) return refuse("INVALID_SOURCE_MODEL");
+  if (matchedAgent.model != null && matchedAgent.model !== model) return refuse("SOURCE_MODEL_MISMATCH");
+  // Some providers encode the effort in the model selector itself.
+  const embeddedEffort =
+    (driver === "antigravity" && /[-:](none|minimal|low|medium|high|xhigh|max)$/.exec(model)?.[1]) ||
+    (["opencode", "opencode2"].includes(driver) && /#([^#]+)$/.exec(model)?.[1]);
+  if (effort != null && (typeof effort !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(effort))) {
+    return refuse("INVALID_SOURCE_EFFORT");
+  }
+  if (!effort && !embeddedEffort) return refuse("MISSING_SOURCE_EFFORT");
+  if ([summary.reasoningEffort, matchedAgent.effort, matchedAgent.reasoningEffort, embeddedEffort]
+    .some((value) => value && value !== (effort ?? embeddedEffort))) return refuse("SOURCE_EFFORT_MISMATCH");
+  const prompt = sanitizeSingleLine(`Continue from ${handoffPath}`);
 
   const args = [
     "agent",
     "launch",
+    "--environment",
+    "local",
     "--agent",
     driver,
+    "--surface",
+    kind,
+    "--model",
+    model,
+    ...(embeddedEffort ? [] : ["--effort", effort]),
     "--worktree",
     formatWorktreeArg(worktreeId),
     "--prompt",
@@ -1387,7 +1438,6 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
         cwd,
         handoffPath,
         prompt,
-        skippedProtected,
         command: flags.orcaExe,
         args,
         renameArgs: successorTitle
@@ -1397,10 +1447,20 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     };
   }
 
-  const result = runOrcaJson(flags.orcaExe, args);
+  let result;
+  try {
+    result = runOrcaJson(flags.orcaExe, args);
+  } catch {
+    return refuse("ORCA_LAUNCH_FAILED");
+  }
   const launch = extractLaunchOutcome(result);
-  const supersededBy = launch.orcaSessionId || launch.terminalHandle || null;
-  const launchOk = !(result && result.ok === false) && Boolean(supersededBy) && launch.promptHealthy;
+  const supersededBy = launch.surfaceKind === "terminal" ? launch.terminalHandle : launch.orcaSessionId;
+  if (supersededBy && launch.surfaceKind !== kind) return refuse("SUCCESSOR_SURFACE_MISMATCH");
+  if (supersededBy === sessionId || protectedIds.has(supersededBy)) return refuse("INVALID_SUCCESSOR_SESSION");
+  if (launch.worktreeId && normalizeWorktreeIdentity(worktreeId) !== normalizeWorktreeIdentity(launch.worktreeId)) {
+    return refuse("SUCCESSOR_WORKTREE_MISMATCH");
+  }
+  const launchOk = result?.ok === true && Boolean(supersededBy) && launch.promptHealthy;
 
   if (!launchOk) {
     const errCode =
@@ -1486,7 +1546,6 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
       cwd,
       handoffPath,
       prompt,
-      skippedProtected,
       command: flags.orcaExe,
       args,
       result,
@@ -1967,6 +2026,7 @@ export function main(argv = process.argv.slice(2)) {
         "  orca-rollover-hook.mjs preview-cleanup [worktreeSelector] [--worktree <selector>]",
         "",
         "Fail-closed guarantees:",
+        "  - on-rollover requires a local Orca session ID, model and effort in the summary. A model with an explicit level can omit effort.",
         "  - Preserves session history/tombstones (never calls destructive session delete).",
         "  - Refuses to release a retired session unless a distinct successor is confirmed launched & healthy.",
         "  - Never touches DEFAULT_PROTECTED_SESSION_IDS or running/streaming/working sessions or subagents.",
