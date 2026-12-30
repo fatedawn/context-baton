@@ -147,3 +147,32 @@ test("ack mismatch, missing successor, binding drift and dirty git retain active
   assert.equal(ack(dirty, { ...acknowledgement(), require_clean_worktree: false }, time).response.ok, true);
   assert.equal(ack(staged(), acknowledgement(), "invalid").response.code, "INVALID_ARGUMENT");
 });
+
+test("ack deadline is inclusive, rejects invalid timeouts and never transfers on expiry", () => {
+  const state = staged();
+  const deadline = "2026-12-26T10:00:01.000Z";
+  const expired = ack(state, acknowledgement(), deadline, { timeoutMs: 1000 });
+  assert.equal(expired.response.code, "HANDOFF_TIMEOUT");
+  assert.strictEqual(expired.state, state);
+  assert.equal(ack(state, acknowledgement(), deadline).response.ok, true);
+  assert.equal(ack(state, acknowledgement(), deadline, null).response.code, "INVALID_ARGUMENT");
+  for (const timeoutMs of [0, -1, 1.5, "1000", 1n, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(ack(state, acknowledgement(), time, { timeoutMs }).response.code, "INVALID_ARGUMENT");
+  }
+  assert.ok(schemas.error.properties.code.enum.includes("HANDOFF_TIMEOUT"));
+  assert.equal(state.active_session_id, "old");
+  assert.equal(state.pending.baton_id, "baton");
+  const committed = ack(state, acknowledgement(), "2026-12-26T10:00:00.999Z", { timeoutMs: 1000 });
+  assert.equal(committed.response.ok, true);
+  assert.equal(ack(committed.state, acknowledgement(), time).response.code, "HANDOFF_PENDING_MISSING");
+});
+
+test("inherited session names are not treated as registered successors", () => {
+  const input = { ...prep(), to_session_id: "toString" };
+  const state = prepare(initial(), input, time).state;
+  const response = ack(state, { ...acknowledgement(), to_session_id: "toString",
+    binding: binding("toString") }, time);
+  assert.strictEqual(response.state, state);
+  assert.equal(response.response.code, "SESSION_NOT_FOUND");
+  assert.equal(state.active_session_id, "old");
+});

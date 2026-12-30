@@ -297,8 +297,8 @@ export function renderDashboardHtml(data) {
     background: var(--card);
   }
   header h1 { margin: 0 0 4px; font-size: 20px; }
-  .meta { color: var(--muted); font-size: 12px; font-family: var(--mono); }
-  main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; display: grid; gap: 20px; }
+  .meta { color: var(--muted); font-size: 12px; font-family: var(--mono); overflow-wrap: anywhere; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
   .kpi {
     background: var(--card);
@@ -326,7 +326,9 @@ export function renderDashboardHtml(data) {
     padding: 7px 10px;
     font: 13px var(--sans);
   }
-  input[type="search"] { flex: 1 1 260px; }
+  input[type="search"] { flex: 1 1 260px; min-width: 0; }
+  select { max-width: 100%; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   section {
     background: var(--card);
     border: 1px solid var(--border);
@@ -343,7 +345,8 @@ export function renderDashboardHtml(data) {
     align-items: center;
   }
   .count { color: var(--muted); font-size: 12px; font-family: var(--mono); font-weight: 400; }
-  .table-wrap { overflow-x: auto; }
+  .table-wrap { overflow-x: auto; overscroll-behavior-inline: contain; }
+  .table-wrap:focus-visible { outline-offset: -2px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.03em; }
@@ -360,12 +363,23 @@ export function renderDashboardHtml(data) {
   .badge-active { background: var(--active-bg); color: var(--active-fg); }
   .badge-archived { background: var(--arch-bg); color: var(--arch-fg); }
   .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
-  .transcript-list { display: grid; }
+  .transcript-list { display: grid; overflow-wrap: anywhere; }
   .tx-item { padding: 12px 16px; border-bottom: 1px solid var(--border); }
   .tx-item:last-child { border-bottom: none; }
   .tx-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 12px; color: var(--muted); font-family: var(--mono); }
   .tx-body { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; }
   .empty { padding: 18px 16px; color: var(--muted); font-style: italic; }
+  @media (max-width: 600px) {
+    header { padding: 18px 16px; }
+    main { padding: 16px; gap: 16px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .controls label, .controls input { grid-column: 1 / -1; }
+    .controls select { min-width: 0; width: 100%; }
+    .table-wrap th:first-child, .table-wrap td:first-child {
+      position: sticky; left: 0; max-width: 35vw; overflow-wrap: anywhere; background: var(--card);
+    }
+  }
 </style>
 </head>
 <body>
@@ -397,7 +411,7 @@ export function renderDashboardHtml(data) {
 
   <section>
     <h2><span>Succession Chain</span><span id="sessionCount" class="count">0</span></h2>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Succession Chain">
       <table>
         <thead>
           <tr>
@@ -422,7 +436,7 @@ export function renderDashboardHtml(data) {
 
   <section>
     <h2><span>Decisions</span><span id="decisionCount" class="count">0</span></h2>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Decisions">
       <table>
         <thead>
           <tr>

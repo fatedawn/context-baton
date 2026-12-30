@@ -175,6 +175,9 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
       "--on-rollover-cmd", process.execPath,
       "--on-rollover-arg", adapterPath,
       "--on-rollover-arg", "rollover",
+      "--on-rollover-arg", "--apply",
+      "--archive-old-arg", "--apply",
+      "--transcript-export-arg", "--apply",
       "--archive-old-cmd", process.execPath,
       "--archive-old-arg", adapterPath,
       "--archive-old-arg", "archive",
@@ -183,11 +186,14 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
     ]);
     const dryRecord = JSON.parse(dryOut);
     assert.equal(dryRecord.action, "would_rollover");
+    assert.equal(dryRecord.apply, false);
     assert.equal(dryRecord.level, "info");
     assert.equal(dryRecord.sessionId, "sess-a");
     assert.ok(!Number.isNaN(Date.parse(dryRecord.timestamp)));
     assert.equal(fs.existsSync(logPath), false);
     assert.equal(fs.existsSync(hoDir), false);
+    assert.throws(() => runCli(["watch", "--status", statusPath, "--once", "--threshold"]),
+      /--threshold requires a value/);
 
     // Mismatched PID blocks archive-old hook
     const mismatchOut = runCli([
@@ -225,6 +231,7 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
       "--on-rollover-cmd", process.execPath,
       "--on-rollover-arg", adapterPath,
       "--on-rollover-arg", "rollover",
+      "--on-rollover-arg", "--no-auto-archive",
       "--archive-old-cmd", process.execPath,
       "--archive-old-arg", adapterPath,
       "--archive-old-arg", "archive",
@@ -241,6 +248,7 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
       .map((line) => JSON.parse(line));
     assert.equal(events.length, 2);
     assert.equal(events[0].mode, "rollover");
+    assert.equal(events[0].target, "--no-auto-archive");
     assert.equal(events[1].mode, "archive");
     assert.equal(events[1].target, "sess-a");
     assert.equal(events[1].summary.title, "Sidebar cleanup");

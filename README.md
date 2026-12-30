@@ -7,7 +7,7 @@
 *让 Orca 与 T3 Code 的长任务一直保持轻量高速，在上下文膨胀前自动安全切窗并交接。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#实证与快速开始)
@@ -33,7 +33,11 @@
 
 ![context-baton 如何省下 55%–97% AI 编程 Token](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.zh-CN.jpg)
 
-## v1.5.0 交接确认
+## v1.6.0 演练与交接确认
+
+传给钩子的参数只由钩子处理。例如 `--on-rollover-arg --apply` 仍是演练，只有单独给 `watch` 加上 `--apply` 才会写文件并执行钩子。
+
+宿主调用 `ack(state, input, committedAt, { timeoutMs: 60000 })` 可将确认期限设为一分钟。到期后原会话保留控制权。命令行的超时设置保持不变。手机看板支持横向滚动表格，也可按 Tab 聚焦后用方向键滚动。
 
 `--on-rollover-cmd` 现在必须输出一条成功的 JSON 记录，例如 `{"ok":true,"supersededBy":"session-2"}`。跳过、演练、失败或无效输出都会保留原会话。启用 `--require-confirmed-successor` 后，归档前还要检查新会话 ID 与原 ID 不同。
 

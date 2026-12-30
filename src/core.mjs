@@ -505,6 +505,7 @@ const schemaDefinitions = {
           "HANDOFF_ALREADY_PENDING",
           "HANDOFF_PENDING_MISSING",
           "HANDOFF_ACK_MISMATCH",
+          "HANDOFF_TIMEOUT",
           "INVALID_ARGUMENT"
         ]
       },
@@ -648,7 +649,7 @@ export function prepare(state, input, preparedAt) {
   if (badState) return failed(state, "INVALID_ARGUMENT", badState);
   const badTime = validate({ type: "string", format: "date-time" }, preparedAt, "preparedAt");
   if (badTime) return failed(state, "INVALID_ARGUMENT", badTime);
-  const source = state.sessions[input.from_session_id];
+  const source = Object.hasOwn(state.sessions, input.from_session_id) ? state.sessions[input.from_session_id] : null;
   if (!source) return failed(state, "SESSION_NOT_FOUND", "Source session not found");
   if (source.lifecycle === "superseded") return failed(state, "SESSION_SUPERSEDED", "Source is superseded");
   if (state.active_session_id !== input.from_session_id) return failed(state, "SESSION_NOT_FOUND", "Source is not the active owner");
@@ -673,7 +674,7 @@ export function prepare(state, input, preparedAt) {
 }
 
 /** Pure atomic ownership transfer; the host must first register the observed successor. */
-export function ack(state, input, committedAt) {
+export function ack(state, input, committedAt, options = {}) {
   const invalid = validateInput("handoff_ack", input);
   if (!invalid.ok) return { state, response: invalid };
   const badState = checkedState(state);
@@ -682,11 +683,20 @@ export function ack(state, input, committedAt) {
   if (badTime) return failed(state, "INVALID_ARGUMENT", badTime);
   const pending = state.pending;
   if (!pending) return failed(state, "HANDOFF_PENDING_MISSING", "No handoff is pending");
+  if (!record(options)) return failed(state, "INVALID_ARGUMENT", "Expected acknowledgement options");
+  const { timeoutMs } = options;
+  if (timeoutMs !== undefined) {
+    const prepared = Date.parse(pending.prepared_at);
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(new Date(prepared + timeoutMs).getTime())) {
+      return failed(state, "INVALID_ARGUMENT", "timeoutMs must be a positive integer with a valid deadline");
+    }
+    if (Date.parse(committedAt) >= prepared + timeoutMs) return failed(state, "HANDOFF_TIMEOUT", "Pending handoff expired");
+  }
   if (pending.to_session_id !== input.to_session_id || pending.baton_id !== input.baton_id ||
       pending.generation !== input.generation || pending.artifact_sha256 !== input.artifact_sha256) {
     return failed(state, "HANDOFF_ACK_MISMATCH", "Acknowledgement does not match pending handoff");
   }
-  const successor = state.sessions[input.to_session_id];
+  const successor = Object.hasOwn(state.sessions, input.to_session_id) ? state.sessions[input.to_session_id] : null;
   if (!successor) return failed(state, "SESSION_NOT_FOUND", "Successor session not found");
   if (successor.lifecycle === "superseded") return failed(state, "SESSION_SUPERSEDED", "Successor is superseded");
   const source = state.sessions[pending.from_session_id];

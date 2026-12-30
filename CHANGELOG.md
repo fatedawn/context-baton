@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-30
+
+- Keep hook arguments separate from watch options. Passing `--apply` to a hook leaves the watcher in dry-run mode unless the watcher itself receives `--apply`.
+- Add an optional `timeoutMs` to `context-baton/core` acknowledgements. An expired handoff keeps the original owner. Unregistered session names now return `SESSION_NOT_FOUND` even when they match inherited object properties.
+- Fit dashboard filters to narrow screens and let keyboard users scroll the tables while keeping the first column visible on mobile.
+
 ## [1.5.0] - 2026-12-30
 
 - Share the same redaction rules for handoff, dashboard and transcript data. Keep the v1 API and exclude demo media from npm packages.

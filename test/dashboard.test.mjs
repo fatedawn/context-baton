@@ -154,6 +154,7 @@ test("renderDashboardHtml is self-contained, 0-network, XSS-escaped, and redacts
     const html = renderDashboardHtml(data);
 
     assert.match(html, /<label for="search">Search dashboard<\/label>/);
+    assert.equal(html.match(/class="table-wrap" tabindex="0" role="region" aria-label="[^"]+"/g)?.length, 2);
 
     // Self-contained, strict CSP, no external CDN references
     assert.match(html, /default-src 'none'/);

@@ -7,7 +7,7 @@
 *Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#empirical-verification)
@@ -33,7 +33,11 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 
 ![How context-baton saves 55%-97% AI coding tokens](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.jpg)
 
-## Handoff confirmation in v1.5.0
+## Dry runs and handoff confirmation in v1.6.0
+
+Hook arguments belong to the hook. For example, `--on-rollover-arg --apply` keeps the watcher in dry-run mode. Pass `--apply` separately to `watch` to enable writes and hooks.
+
+Hosts can use `ack(state, input, committedAt, { timeoutMs: 60000 })` to set a one-minute deadline. The original session retains ownership on expiry. CLI deadlines stay unchanged. On narrow screens, scroll dashboard tables by touch or focus a table with Tab and use the arrow keys.
 
 Launch commands passed to `--on-rollover-cmd` must now print a JSON receipt such as `{"ok":true,"supersededBy":"session-2"}`. Skips, dry runs, failures and malformed output leave the source session open. Use `--require-confirmed-successor` to require a distinct new session ID before archiving.
 

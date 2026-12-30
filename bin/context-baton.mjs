@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import {
   classifySessionOutput,
@@ -60,17 +61,6 @@ function getFlagValue(args, name) {
   const idx = args.indexOf(name);
   if (idx === -1 || idx + 1 >= args.length) return null;
   return args[idx + 1];
-}
-
-function getFlagValues(args, name) {
-  const values = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === name && i + 1 < args.length) {
-      values.push(args[i + 1]);
-      i++;
-    }
-  }
-  return values;
 }
 
 function printHelp() {
@@ -478,47 +468,51 @@ function runStress(args) {
 }
 
 async function runWatch(args) {
-  const statusFile = getFlagValue(args, "--status");
-  const transcriptFile = getFlagValue(args, "--transcript");
-  const cwd = getFlagValue(args, "--cwd") || process.cwd();
-  const handoffDir = getFlagValue(args, "--handoff-dir") || path.join(cwd, ".handoff");
-  const thresholdRaw = getFlagValue(args, "--threshold");
-  const model = getFlagValue(args, "--model");
-  const driver = getFlagValue(args, "--driver");
-  const intervalRaw = getFlagValue(args, "--interval");
-  const threshold = thresholdRaw !== null ? Number(thresholdRaw) : undefined;
+  const value = { type: "string" };
+  const repeated = { type: "string", multiple: true };
+  // Hook arguments can start with "--". Consume them as values before reading watch switches.
+  const options = {
+    status: value, transcript: value, cwd: value, "handoff-dir": value,
+    threshold: value, model: value, driver: value, interval: value,
+    "active-sessions": value, "last-account-switch": value, "stall-threshold-ms": value,
+    prompt: value, wrapper: value, platform: value, scope: value,
+    "expected-pid-file": value, "current-pid-file": value,
+    "on-rollover-cmd": value, "on-rollover-arg": repeated,
+    "archive-old-cmd": value, "archive-old-arg": repeated,
+    "transcript-export-cmd": value, "transcript-export-arg": repeated,
+  };
+  const { values: opts } = parseArgs({ args, strict: false, options });
+  for (const [name, input] of Object.entries(opts)) {
+    if (Object.hasOwn(options, name) && (input === true || (Array.isArray(input) && input.includes(true)))) {
+      throw new Error(`--${name} requires a value`);
+    }
+  }
+  const { status: statusFile, transcript: transcriptFile, model, driver } = opts;
+  const cwd = opts.cwd || process.cwd();
+  const handoffDir = opts["handoff-dir"] || path.join(cwd, ".handoff");
+  const threshold = opts.threshold !== undefined ? Number(opts.threshold) : undefined;
   const effectiveThreshold = resolveRolloverThreshold({ model, driver, threshold });
-  const intervalMs = intervalRaw !== null ? Number(intervalRaw) : 30000;
-  const once = args.includes("--once");
-  const apply = args.includes("--apply");
-  const jsonFlag = args.includes("--json");
-  const activeSessionsFile = getFlagValue(args, "--active-sessions");
+  const intervalMs = Number(opts.interval ?? 30000);
+  const once = opts.once === true;
+  const apply = opts.apply === true;
+  const jsonFlag = opts.json === true;
+  const activeSessionsFile = opts["active-sessions"];
   const activeSessions = activeSessionsFile
     ? JSON.parse(readInput(activeSessionsFile))
     : [];
-  const lastAccountSwitchAt = getFlagValue(args, "--last-account-switch");
-  const stallThresholdRaw = getFlagValue(args, "--stall-threshold-ms");
-  const stallThresholdMs = stallThresholdRaw !== null ? Number(stallThresholdRaw) : undefined;
-  const handoffPrompt = getFlagValue(args, "--prompt");
-  const wrapperPath = getFlagValue(args, "--wrapper") || "";
-  const platform = getFlagValue(args, "--platform") || process.platform;
-  const onRolloverCmd = getFlagValue(args, "--on-rollover-cmd");
-  const onRolloverArgs = getFlagValues(args, "--on-rollover-arg");
-  const archiveOldCmd = getFlagValue(args, "--archive-old-cmd");
-  const archiveOldArgs = getFlagValues(args, "--archive-old-arg");
-  const transcriptExportCmd = getFlagValue(args, "--transcript-export-cmd");
-  const transcriptExportArgs = getFlagValues(args, "--transcript-export-arg");
-  const scope = args.includes("--scope") ? normalizeScope(getFlagValue(args, "--scope") ?? "") : null;
-  const expectedPidFile = getFlagValue(args, "--expected-pid-file");
-  const currentPidFile = getFlagValue(args, "--current-pid-file");
-  const onRollover = onRolloverCmd ? [onRolloverCmd, ...onRolloverArgs] : null;
+  const stallThresholdMs = opts["stall-threshold-ms"] !== undefined ? Number(opts["stall-threshold-ms"]) : undefined;
+  const scope = opts.scope !== undefined ? normalizeScope(opts.scope) : null;
+  const expectedPidFile = opts["expected-pid-file"];
+  const currentPidFile = opts["current-pid-file"];
+  const hook = (name) => opts[`${name}-cmd`] ? [opts[`${name}-cmd`], ...(opts[`${name}-arg`] ?? [])] : null;
+  const onRollover = hook("on-rollover");
   const autoArchiveDisabled =
-    args.includes("--no-auto-archive") ||
+    opts["no-auto-archive"] === true ||
     process.env.CONTEXT_BATON_AUTO_ARCHIVE === "0" ||
     process.env.CONTEXT_BATON_NO_AUTO_ARCHIVE === "1";
-  const archiveOld = !autoArchiveDisabled && archiveOldCmd ? [archiveOldCmd, ...archiveOldArgs] : null;
-  const requireConfirmedSuccessor = args.includes("--require-confirmed-successor");
-  const transcriptExport = !autoArchiveDisabled && transcriptExportCmd ? [transcriptExportCmd, ...transcriptExportArgs] : null;
+  const archiveOld = autoArchiveDisabled ? null : hook("archive-old");
+  const requireConfirmedSuccessor = opts["require-confirmed-successor"] === true;
+  const transcriptExport = autoArchiveDisabled ? null : hook("transcript-export");
   const expectedPid = expectedPidFile ? JSON.parse(readInput(expectedPidFile)) : null;
   const currentPid = currentPidFile ? JSON.parse(readInput(currentPidFile)) : null;
 
@@ -555,11 +549,11 @@ async function runWatch(args) {
     expectedPid,
     currentPid,
     activeSessions: Array.isArray(activeSessions) ? activeSessions : [],
-    lastAccountSwitchAt,
+    lastAccountSwitchAt: opts["last-account-switch"],
     stallThresholdMs,
-    handoffPrompt,
-    wrapperPath,
-    platform,
+    handoffPrompt: opts.prompt,
+    wrapperPath: opts.wrapper || "",
+    platform: opts.platform || process.platform,
     onTick(res) {
       const timestamp = new Date().toISOString();
       const level = res.action === "rollover_failed" || res.reason === "WATCH_TICK_ERROR"
