@@ -47,6 +47,24 @@ test("watch --once below threshold takes no action", () => {
   }
 });
 
+test("watch skips transcript I/O below budget and when host status blocks a stale prompt", () => {
+  const dir = mkTmpDir("cb-watch-read-");
+  const statusFile = path.join(dir, "status.json");
+  const opts = { statusFile, transcriptFile: path.join(dir, "missing"), threshold: 90000 };
+  try {
+    fs.writeFileSync(statusFile, JSON.stringify({ tokens: 1 }));
+    assert.equal(runWatchTick(opts).reason, "BELOW_THRESHOLD");
+    for (const busy of [{ status: "running" }, { status: "waiting" }, { pendingRequestCount: 1 }, { pendingBackgroundTasks: [{}] }]) {
+      fs.writeFileSync(statusFile, JSON.stringify({ tokens: 95000, output: IDLE_OUTPUT, ...busy }));
+      assert.equal(runWatchTick(opts).reason, "SESSION_NOT_IDLE");
+    }
+    fs.writeFileSync(statusFile, JSON.stringify({ tokens: 95000 }));
+    assert.throws(() => runWatchTick(opts), { code: "ENOENT" });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("watch blocks active/busy session even when over threshold", () => {
   const dir = mkTmpDir("cb-watch-");
   try {
@@ -487,6 +505,36 @@ test("watcher reports bad status as blocked and retries after it becomes valid",
     assert.equal(ticks[0].reason, "WATCH_TICK_ERROR");
     assert.equal(ticks[1].action, "none");
     assert.equal(ticks[1].reason, "BELOW_THRESHOLD");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watcher stops after a successful rollover instead of relaunching the same source", async () => {
+  const dir = mkTmpDir("cb-watch-stop-");
+  const statusFile = path.join(dir, "status.json");
+  fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "repeat", tokens: 1 }));
+  let launches = 0;
+  try {
+    const result = await startWatcher({
+      statusFile,
+      threshold: 90000,
+      intervalMs: 50,
+      cwd: dir,
+      freeRamBytes: 8 * GiB,
+      totalRamBytes: 16 * GiB,
+      apply: true,
+      onRollover: () => {
+        launches++;
+        return { ok: true, supersededBy: "successor" };
+      },
+      signal: AbortSignal.timeout(3000),
+      onTick(res) {
+        if (res.action === "none") fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "repeat", tokens: 95000, output: IDLE_OUTPUT }));
+      },
+    });
+    assert.equal(result.action, "rolled_over");
+    assert.equal(launches, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -148,9 +148,30 @@ test("ack mismatch, missing successor, binding drift and dirty git retain active
   assert.equal(ack(staged(), acknowledgement(), "invalid").response.code, "INVALID_ARGUMENT");
 });
 
+test("ack rechecks source activity, source cleanliness, and successor health", () => {
+  const waiting = staged();
+  waiting.sessions.old.activity = "waiting_user";
+  const waitingResult = ack(waiting, acknowledgement(), time);
+  assert.equal(waitingResult.response.code, "SESSION_NOT_IDLE");
+  assert.strictEqual(waitingResult.state, waiting);
+
+  const dirty = staged();
+  dirty.sessions.old.git = { head_sha: "abcd", is_clean: false, dirty_count: 1 };
+  const dirtyResult = ack(dirty, acknowledgement(), time);
+  assert.equal(dirtyResult.response.code, "WORKTREE_DIRTY");
+  assert.strictEqual(dirtyResult.state, dirty);
+
+  const unhealthy = staged();
+  unhealthy.sessions.new.activity = "error";
+  const unhealthyResult = ack(unhealthy, acknowledgement(), time);
+  assert.equal(unhealthyResult.response.code, "SESSION_NOT_IDLE");
+  assert.strictEqual(unhealthyResult.state, unhealthy);
+});
+
 test("ack deadline is inclusive, rejects invalid timeouts and never transfers on expiry", () => {
   const state = staged();
   const deadline = "2026-12-26T10:00:01.000Z";
+  assert.equal(ack(state, acknowledgement(), "2026-12-26T09:59:59Z").response.code, "INVALID_ARGUMENT");
   const expired = ack(state, acknowledgement(), deadline, { timeoutMs: 1000 });
   assert.equal(expired.response.code, "HANDOFF_TIMEOUT");
   assert.strictEqual(expired.state, state);

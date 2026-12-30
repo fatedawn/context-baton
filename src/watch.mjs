@@ -144,21 +144,15 @@ function runCommandSpec(spec, extraArgs = [], cwd = process.cwd(), envExtra = nu
   return { ok: true, stdout: stdout.trim() };
 }
 
-function loadSessionSource({ session, statusFile, transcriptFile }) {
-  if (session && typeof session === "object") {
-    return session;
-  }
-  let parsed = {};
-  if (statusFile) {
-    parsed = JSON.parse(fs.readFileSync(statusFile, "utf8"));
-  }
-  if (transcriptFile) {
-    parsed = {
-      ...parsed,
-      output: fs.readFileSync(transcriptFile, "utf8"),
-    };
-  }
-  return parsed;
+const IDLE_STATUSES = new Set(["idle", "completed", "done", "ready", "stopped"]);
+
+// A terminal prompt must never override explicit host activity.
+export function hostBlocksRollover(src, status = src.status) {
+  const tasks = src.pendingBackgroundTasks;
+  return Boolean(src.ok === false || src.error || src.isError === true || src.activeRunId || src.blocked ||
+    src.archived || src.blockedOnThreadWait || (src.pendingRequestCount ?? 0) !== 0 ||
+    (tasks != null && (!Array.isArray(tasks) || tasks.length)) ||
+    (status != null && (typeof status !== "string" || !IDLE_STATUSES.has(status.toLowerCase()))));
 }
 
 /**
@@ -200,11 +194,10 @@ export function runWatchTick({
   platform = process.platform,
   now = Date.now(),
 } = {}) {
-  const src = loadSessionSource({ session, statusFile, transcriptFile });
+  const src = session ?? (statusFile ? JSON.parse(fs.readFileSync(statusFile, "utf8")) : {});
   const sessionId = String(src.sessionId || src.id || "session-unknown");
   const title = String(src.title || sessionId);
   const tokens = Number(src.tokens ?? src.tokenCount ?? src.inputTokens ?? 0);
-  const output = String(src.output ?? src.transcript ?? "");
   const effectiveCwd = String(src.cwd || cwd);
   const resolvedThreshold = resolveRolloverThreshold({
     model: model ?? src.model ?? null,
@@ -225,6 +218,10 @@ export function runWatchTick({
   }
 
   // 2. Session FSM gate (must be IDLE or COMPLETED)
+  if (hostBlocksRollover(src)) {
+    return { action: "blocked", reason: "SESSION_NOT_IDLE", sessionId, tokens, threshold: resolvedThreshold, apply };
+  }
+  const output = !session && transcriptFile ? fs.readFileSync(transcriptFile, "utf8") : src.output ?? src.transcript;
   const classification = classifySessionOutput(output);
   if (!classification.safeToRollover) {
     return {
@@ -573,7 +570,7 @@ export function runWatchTick({
 }
 
 /**
- * Poll a session source repeatedly until aborted or --once finishes.
+ * Poll one source until rollover, abort or the end of a single tick.
  */
 export async function startWatcher({
   intervalMs = DEFAULT_INTERVAL_MS,
@@ -583,6 +580,8 @@ export async function startWatcher({
   ...tickOpts
 } = {}) {
   const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 50 ? intervalMs : DEFAULT_INTERVAL_MS;
+  if (signal?.aborted) return null;
+  let lastResult;
   const runOne = () => {
     let res;
     try {
@@ -595,32 +594,23 @@ export async function startWatcher({
         apply: Boolean(tickOpts.apply),
       };
     }
+    lastResult = res;
     if (typeof onTick === "function") onTick(res);
-    return res;
   };
 
-  const first = runOne();
-  if (once) return first;
+  runOne();
+  if (once || signal?.aborted || lastResult.action === "rolled_over") return lastResult;
 
   return new Promise((resolve) => {
+    const stop = () => {
+      clearInterval(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve(lastResult);
+    };
     const timer = setInterval(() => {
-      if (signal?.aborted) {
-        clearInterval(timer);
-        resolve(first);
-        return;
-      }
       runOne();
+      if (lastResult.action === "rolled_over") stop();
     }, safeInterval);
-
-    if (signal) {
-      signal.addEventListener(
-        "abort",
-        () => {
-          clearInterval(timer);
-          resolve(first);
-        },
-        { once: true }
-      );
-    }
+    signal?.addEventListener("abort", stop, { once: true });
   });
 }

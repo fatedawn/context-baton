@@ -18,6 +18,11 @@ test("WAITING_USER_ANSWER detects approval and [y/N] prompts", () => {
   assert.equal(r.state, "WAITING_USER_ANSWER");
   assert.equal(isSafeToRollover(r), false);
 });
+test("WAITING_USER_ANSWER survives Markdown blockquotes", () => {
+  const r = classifySessionOutput("assistant: Done\n> Approve this change? [y/N]\n>\n");
+  assert.equal(r.state, "WAITING_USER_ANSWER");
+  assert.equal(isSafeToRollover(r), false);
+});
 test("ERROR distinguishes usage_limit (429), auth_error (401), and transient_error", () => {
   const rLimit = classifySessionOutput("HTTP 429: Rate limit exceeded, please retry later.");
   assert.equal(rLimit.state, "ERROR"); assert.equal(rLimit.errorKind, "usage_limit"); assert.equal(isSafeToRollover(rLimit), false);

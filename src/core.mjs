@@ -685,12 +685,14 @@ export function ack(state, input, committedAt, options = {}) {
   if (!pending) return failed(state, "HANDOFF_PENDING_MISSING", "No handoff is pending");
   if (!record(options)) return failed(state, "INVALID_ARGUMENT", "Expected acknowledgement options");
   const { timeoutMs } = options;
+  const prepared = Date.parse(pending.prepared_at);
+  const committed = Date.parse(committedAt);
+  if (committed < prepared) return failed(state, "INVALID_ARGUMENT", "Acknowledgement predates preparation");
   if (timeoutMs !== undefined) {
-    const prepared = Date.parse(pending.prepared_at);
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(new Date(prepared + timeoutMs).getTime())) {
       return failed(state, "INVALID_ARGUMENT", "timeoutMs must be a positive integer with a valid deadline");
     }
-    if (Date.parse(committedAt) >= prepared + timeoutMs) return failed(state, "HANDOFF_TIMEOUT", "Pending handoff expired");
+    if (committed >= prepared + timeoutMs) return failed(state, "HANDOFF_TIMEOUT", "Pending handoff expired");
   }
   if (pending.to_session_id !== input.to_session_id || pending.baton_id !== input.baton_id ||
       pending.generation !== input.generation || pending.artifact_sha256 !== input.artifact_sha256) {
@@ -700,6 +702,14 @@ export function ack(state, input, committedAt, options = {}) {
   if (!successor) return failed(state, "SESSION_NOT_FOUND", "Successor session not found");
   if (successor.lifecycle === "superseded") return failed(state, "SESSION_SUPERSEDED", "Successor is superseded");
   const source = state.sessions[pending.from_session_id];
+  // Recheck both sides at commit time. The source may have resumed or dirtied its
+  // worktree after prepare, and an errored successor must never become owner.
+  if (source.activity !== "idle" || successor.activity === "error") {
+    return failed(state, "SESSION_NOT_IDLE", "Source or successor is not healthy for handoff");
+  }
+  if (input.require_clean_worktree !== false && !source.git.is_clean) {
+    return failed(state, "WORKTREE_DIRTY", "Source worktree is dirty");
+  }
   if (!sameBinding(successor.binding, input.binding) || !sameRepo(source.binding, input.binding)) {
     return failed(state, "FINGERPRINT_MISMATCH", "Successor binding does not match the handoff repository");
   }
