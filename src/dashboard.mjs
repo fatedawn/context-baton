@@ -646,4 +646,34 @@ export function writeDashboardHtml({ repoRoot, scope = null, query = null, outPa
   };
 }
 
+export function writeResourceDashboard(outPath, report) {
+  const { memory, counts, orcaBytes, total, confirmed, unavailable, overdue, review, at } = report;
+  const gib = bytes => bytes == null ? "暂无数据" : (bytes / 1024 ** 3).toFixed(1) + " GiB";
+  const cards = [
+    ["系统内存", memory.usedPct + "%"], ["可用内存", gib(memory.freeBytes)], ["Orca 及托管进程", gib(orcaBytes)],
+    ["活跃", counts.active], ["可回收", counts.reclaimable], ["其中已到期", overdue],
+    ["保留", counts.retained], ["释放中", counts.release_pending], ["释放结果未知", counts.release_unknown],
+  ];
+  const reason = { overdue: "已到期", release_pending: "释放中", release_unknown: "释放结果未知" };
+  const checks = { not_checked: "待复查", waiting: "等待输入", live: "仍在线", released: "已释放", unverified: "身份未确认" };
+  const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Context Baton · Orca 资源巡检</title><style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:960px;padding:4vw 20px 60px;background:#f4f6fa;color:#162643;font:16px/1.6 system-ui,sans-serif}
+header{font-weight:700;color:#23635e}h1{margin:10px 0;font-size:clamp(24px,4vw,36px)}small,p{color:#475873}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+dl div,section{background:white;border:1px solid #d4deeb;padding:16px;border-radius:12px}dt{color:#475873}dd{margin:0;font-size:26px;font-weight:650}
+progress{width:100%;accent-color:${memory.paused ? "#ad4316" : "#13766c"}}code{overflow-wrap:anywhere}li{margin:6px 0}
+</style><header>CONTEXT BATON　/　ORCA</header><main><h1>本机资源巡检</h1>
+<small>采集于 ${escapeHtml(new Date(at).toLocaleString("zh-CN"))} · 刷新文件查看最新快照</small>
+<p>${memory.paused ? "内存保护已触发，暂停启动接替会话" : "内存检查通过"}。使用率达到 ${memory.limit}% 或可用内存低于 3 GiB 时暂停。</p>
+<progress aria-label="系统内存使用率" max="100" value="${memory.usedPct}"></progress>
+<dl>${cards.map(([key,val]) => `<div><dt>${key}</dt><dd>${escapeHtml(val)}</dd></div>`).join("")}</dl>
+<section><strong>共 ${total} 条派发记录</strong><p>宿主标记已释放 ${counts.released} 条，具有完成回执 ${confirmed} 条，其中归档不可用 ${unavailable} 条。其余未分类 ${counts.other} 条。历史记录可能共用终端，不能据此推算进程数。</p>
+<strong>待核对 · ${review.length}</strong><ul>${review.map(row => `<li>${reason[row.state]} · ${checks[row.check]}　<code>${escapeHtml(row.dispatchId)}</code></li>`).join("")}</ul>
+<small>自动关闭由 Orca 执行。已保留、正在工作或等待输入的任务不会由巡检关闭。</small></section></main></html>`;
+  return writeFileAtomic(outPath, html);
+}
+
 export { normalizeRowsWithDecisions, filterSessionRows };

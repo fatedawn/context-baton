@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-30
+
+- Add local Orca worker inventory, five-minute read-only checks, JSON output and an offline resource dashboard. Count confirmed releases separately from archive availability.
+- Defer supervised worker closure to Orca. Close only the identified terminal pane during ordinary handoff. Require explicit run and dispatch IDs, a fresh idle observation and a verified receipt for a manual overdue retry.
+- Pause watcher launches at 85% host memory usage by default. Keep the 3 GiB minimum free memory check.
+
 ## [1.6.0] - 2026-12-30
 
 - Keep hook arguments separate from watch options. Passing `--apply` to a hook leaves the watcher in dry-run mode unless the watcher itself receives `--apply`.

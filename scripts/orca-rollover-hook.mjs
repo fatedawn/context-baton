@@ -25,13 +25,14 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { safeReleaseIds, memoryStatus } from "../src/handoff-guard.mjs";
 
 export const DEFAULT_ORCA_EXE =
   process.env.ORCA_EXE_DEFAULT ||
-  path.join(
+  (process.platform === "win32" ? path.join(
     process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
     "Programs", "orca", "resources", "bin", "orca.exe"
-  );
+  ) : "orca");
 
 export const DEFAULT_PROTECTED_SESSION_IDS = Object.freeze([
   "0d7d7028-fffb-4d33-b7b6-c5fa6fecfede",
@@ -585,6 +586,8 @@ function runOrcaJson(orcaExe, args, { timeoutMs = 30000 } = {}) {
   const stdout = execOrcaBinary(orcaExe, args, {
     encoding: "utf8",
     timeout: timeoutMs,
+    windowsHide: true,
+    maxBuffer: 8 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const trimmed = stdout.trim();
@@ -638,21 +641,130 @@ export function listOrcaWorktreePs(orcaExe, mockWorktreePsFile = null) {
   }
 }
 
-export function listOrcaWorkers(orcaExe, mockWorkersFile = null) {
-  try {
-    let parsed;
-    if (mockWorkersFile) {
-      parsed = JSON.parse(fs.readFileSync(mockWorkersFile, "utf8"));
-    } else {
-      parsed = runOrcaJson(orcaExe, ["orchestration", "worker-list", "--json"], {
-        timeoutMs: 15000,
-      });
+export function listOrcaWorkers(orcaExe, mockWorkersFile = null, runId = null) {
+  const workers = [];
+  const ids = new Set();
+  const cursors = new Set();
+  const deadline = Date.now() + 15000;
+  let cursor, total;
+  do {
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs <= 0) throw new Error("Worker inventory timed out");
+    const parsed = mockWorkersFile ? JSON.parse(fs.readFileSync(mockWorkersFile, "utf8")) :
+      runOrcaJson(orcaExe, ["orchestration", "worker-list", "--environment", "local", "--json", "--full",
+        "--limit", "100", ...(runId ? ["--run", runId] : []), ...(cursor ? ["--cursor", cursor] : [])], {timeoutMs});
+    const result = parsed?.result ?? parsed;
+    if ((!mockWorkersFile && parsed?.ok !== true) || !Array.isArray(result?.workers) ||
+        Object.keys(result.partialHostErrors ?? {}).length) {
+      throw new Error("Invalid worker list");
     }
-    const workers = parsed?.result?.workers ?? parsed?.workers ?? [];
-    return Array.isArray(workers) ? workers : [];
-  } catch {
-    return [];
+    for (const w of result.workers) {
+      if (typeof w?.dispatchId !== "string" || !w.dispatchId.trim() || ids.has(w.dispatchId) || (runId && w.runId !== runId)) {
+        throw new Error("Inconsistent worker identity");
+      }
+      ids.add(w.dispatchId);
+      workers.push(w);
+    }
+    const page = result.page ?? result;
+    total ??= page.total;
+    cursor = page.nextCursor;
+    if (page.total !== total || (page.hasMore != null && page.hasMore !== Boolean(cursor)) ||
+        (cursor != null && (typeof cursor !== "string" || !cursor || cursors.has(cursor) || !result.workers.length))) {
+      throw new Error("Inconsistent worker pagination");
+    }
+    cursors.add(cursor);
+  } while (cursor);
+  if (total != null && total !== workers.length) throw new Error("Incomplete worker list");
+  return workers;
+}
+
+function inspectWorker(orcaExe, w) {
+  const reply = runOrcaJson(orcaExe, ["orchestration", "worker-show", "--dispatch", w.dispatchId,
+    "--environment", "local", "--json", "--full"], { timeoutMs: 4000 });
+  const s = reply?.result;
+  if (reply?.ok !== true || s?.dispatch?.id !== w.dispatchId || s.dispatch.runId !== w.runId ||
+      s.worker?.dispatchId !== w.dispatchId || !w.resource?.id || s.terminalResource?.id !== w.resource.id ||
+      s.terminalResource.ownerDispatchId !== w.dispatchId) return null;
+  return s;
+}
+
+export function orcaResources(orcaExe = process.env.ORCA_EXE || DEFAULT_ORCA_EXE, runId = null) {
+  const workers = listOrcaWorkers(orcaExe, null, runId);
+  const now = Date.now();
+  const counts = { active: 0, reclaimable: 0, retained: 0, release_pending: 0, release_unknown: 0, released: 0, other: 0 };
+  let overdue = 0, confirmed = 0, unavailable = 0;
+  const review = [];
+  for (const w of workers) {
+    const r = w.resource;
+    const state = w.terminalState;
+    counts[Object.hasOwn(counts, state) ? state : "other"]++;
+    if (state === "released" && r?.releaseState === "released" && r.ownerDispatchId === w.dispatchId &&
+        r.releaseCompletedAt && !r.releaseError) {
+      confirmed++;
+      if (r.archive?.status === "unavailable") unavailable++;
+    }
+    const due = state === "reclaimable" && r?.autoReleaseAt != null && Number(new Date(r.autoReleaseAt)) <= now;
+    if (due) overdue++;
+    if (due || state === "release_unknown" || state === "release_pending") review.push(w);
   }
+  // ponytail: rotate at most ten readbacks per scan. Use a host batch endpoint if one becomes available.
+  const offset = Math.floor(now / 300000) % Math.max(1, review.length);
+  const checks = new Map();
+  for (let i = 0; i < Math.min(10, review.length) && Date.now() - now < 8000; i++) {
+    const w = review[(offset + i) % review.length];
+    try {
+      const current = inspectWorker(orcaExe, w);
+      const obs = current?.observation;
+      checks.set(w, !current ? "unverified" : current.terminalResource.releaseState === "released" ? "released" :
+        obs?.agentWait ? "waiting" : obs?.status === "live" && obs.exactWorker ? "live" : "unverified");
+    } catch { checks.set(w, "unverified"); }
+  }
+  // Only return accounting fields. A full CLI response can contain terminal text.
+  let orcaBytes = null;
+  try {
+    const diag = runOrcaJson(orcaExe, ["diagnostics", "memory", "--environment", "local", "--json"], {timeoutMs: 10000});
+    if (diag?.ok === true && Number.isSafeInteger(diag.result?.totalMemory) && diag.result.totalMemory >= 0) {
+      orcaBytes = diag.result.totalMemory;
+    }
+  } catch { /* Older hosts may lack memory diagnostics. */ }
+  return { at: new Date(now).toISOString(), memory: memoryStatus(os.freemem(), os.totalmem()), orcaBytes,
+    total: workers.length, counts, overdue, confirmed, unavailable,
+    review: review.map(w => ({ dispatchId: w.dispatchId, runId: w.runId,
+      state: w.terminalState === "reclaimable" ? "overdue" : w.terminalState, check: checks.get(w) ?? "not_checked" })) };
+}
+
+// Manual retry only. Automatic expiration belongs to Orca, which can atomically honor Keep open.
+export function retryOrcaRelease(orcaExe, runId, dispatchId) {
+  if (!runId || !dispatchId || process.env.CONTEXT_BATON_NO_SUBAGENT_CLEANUP === "1" ||
+      process.env.CONTEXT_BATON_ORCA_DRY_RUN === "1" || process.env.CONTEXT_BATON_AUTO_ARCHIVE === "0" ||
+      process.env.CONTEXT_BATON_NO_AUTO_ARCHIVE === "1") return { ok: false, reason: "RELEASE_DISABLED" };
+  const w = listOrcaWorkers(orcaExe, null, runId).find(row => row.dispatchId === dispatchId);
+  const protectedIds = getProtectedIds();
+  if (!w || !safeReleaseIds([w], runId, Date.now() - 60000).length || !w.resource.id || !w.resource.terminalHandle ||
+      w.resource.retainedReason !== null || w.resource.releaseState !== "not_requested" ||
+      w.agentTerminalHandle !== w.resource.terminalHandle || w.coordinatedFrom ||
+      [w.orcaSessionId, w.sessionId, w.projection?.orcaSessionId, w.parentSessionId, w.coordinatorSessionId]
+        .some(id => protectedIds.has(stripOrcaSessionPrefix(id)))) return { ok: false, reason: "NOT_ELIGIBLE" };
+  const s = inspectWorker(orcaExe, w);
+  if (!s || s.handedOnTo !== null || s.coordinatedFrom || s.observation?.exactWorker !== true ||
+      s.observation.status !== "live" || s.observation.agentWait !== null ||
+      s.terminal?.handle !== w.resource.terminalHandle || s.terminal.agentWait || s.terminal.orphaned ||
+      s.terminalResource.retainedReason !== null || s.terminalResource.releaseState !== "not_requested" ||
+      s.terminalResource.terminalHandle !== w.resource.terminalHandle ||
+      s.terminalResource.autoReleaseAt !== w.resource.autoReleaseAt ||
+      !safeReleaseIds([{ dispatchId, runId, workerState: s.worker.state, dispatchStatus: s.dispatch.status,
+        terminalState: s.projection?.resource?.terminalState, projection: s.projection, resource: s.terminalResource }], runId).length) {
+    return { ok: false, reason: "WORKER_CHANGED" };
+  }
+  const reply = runOrcaJson(orcaExe, ["orchestration", "worker-release", "--dispatch", dispatchId,
+    "--environment", "local", "--json", "--full"]);
+  const after = inspectWorker(orcaExe, w)?.terminalResource;
+  if (reply?.ok !== true || reply.result?.dispatchId !== dispatchId ||
+      !["released", "already_released"].includes(reply.result.state) ||
+      after?.releaseState !== "released" || !after.releaseCompletedAt || after.releaseError) {
+    return { ok: false, reason: "RELEASE_UNCONFIRMED" };
+  }
+  return { ok: true, reason: "RELEASED", archive: after.archive?.status ?? null };
 }
 
 const chatCommandCapabilityCache = new Map();
@@ -1013,115 +1125,20 @@ export function cleanupSubagentsForSession({
   const handledSessionIds = new Set();
   const psIndex = buildPsAgentIndex(worktreePs);
 
-  // 1. Supervised orchestration workers (`orca orchestration worker-release --dispatch <id>`)
-  for (const w of Array.isArray(workers) ? workers : []) {
-    if (!w || typeof w !== "object") continue;
-    const dispatchId = String(w.dispatchId || "").trim();
-    if (!dispatchId) continue;
-
-    const ownerRefs = [
-      w.parentSessionId,
-      w.coordinatorSessionId,
-      w.callerSessionId,
-      w.fromSessionId,
-      w.sourceSessionId,
-    ]
-      .map((v) => stripOrcaSessionPrefix(v || ""))
-      .filter(Boolean);
-
-    const matchesParent =
-      ownerRefs.includes(cleanParentId) || (runId && String(w.runId || "").trim() === String(runId).trim());
-    if (!matchesParent) continue;
-
-    const workerSessionId = stripOrcaSessionPrefix(
-      w.orcaSessionId || w.sessionId || w.projection?.orcaSessionId || ""
-    );
-    if (workerSessionId) handledSessionIds.add(workerSessionId);
-
-    if (workerSessionId && protectedIds.has(workerSessionId)) {
-      skipped.push({ kind: "orchestration_worker", dispatchId, orcaSessionId: workerSessionId, reason: "PROTECTED_SESSION_ID" });
-      continue;
-    }
-
-    const wState = String(w.workerState || w.status || "").trim().toLowerCase();
-    const activity = String(w.projection?.stage?.activity || "").trim().toLowerCase();
-    const releaseState = String(w.resource?.releaseState || w.terminalState || "").trim().toLowerCase();
-    const retainedReason = w.resource?.retainedReason || null;
-
-    if (ACTIVE_STATES.has(wState) || ACTIVE_STATES.has(activity)) {
-      skipped.push({
-        kind: "orchestration_worker",
-        dispatchId,
-        orcaSessionId: workerSessionId || null,
-        state: activity || wState,
-        reason: "ACTIVE_SUBAGENT_STATE",
-      });
-      continue;
-    }
-
-    if (retainedReason || releaseState === "retained") {
-      skipped.push({
-        kind: "orchestration_worker",
-        dispatchId,
-        orcaSessionId: workerSessionId || null,
-        reason: "USER_RETAINED",
-      });
-      continue;
-    }
-
-    if (releaseState === "already_released" || releaseState === "released") {
-      skipped.push({
-        kind: "orchestration_worker",
-        dispatchId,
-        orcaSessionId: workerSessionId || null,
-        reason: "ALREADY_RELEASED",
-      });
-      continue;
-    }
-
-    const settledWorker =
-      wState === "succeeded" ||
-      wState === "failed" ||
-      wState === "completed" ||
-      wState === "done" ||
-      SETTLED_STATES.has(activity);
-
-    if (!settledWorker) {
-      skipped.push({
-        kind: "orchestration_worker",
-        dispatchId,
-        orcaSessionId: workerSessionId || null,
-        state: activity || wState || "unknown",
-        reason: "SUBAGENT_NOT_SETTLED",
-      });
-      continue;
-    }
-
-    const args = ["orchestration", "worker-release", "--dispatch", dispatchId, "--json"];
-    if (dryRun) {
-      released.push({
-        kind: "orchestration_worker",
-        dispatchId,
-        orcaSessionId: workerSessionId || null,
-        dryRun: true,
-        args,
-      });
-    } else {
-      try {
-        const res = runOrcaJson(orcaExe, args);
-        if (res && res.ok === false) {
-          skipped.push({ kind: "orchestration_worker", dispatchId, reason: "WORKER_RELEASE_FAILED", result: res });
-        } else {
-          released.push({ kind: "orchestration_worker", dispatchId, orcaSessionId: workerSessionId || null, args, result: res });
-        }
-      } catch (err) {
-        skipped.push({
-          kind: "orchestration_worker",
-          dispatchId,
-          reason: `WORKER_RELEASE_ERROR:${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    }
+  // Only Orca can atomically honor Keep open or a new turn while closing a managed worker.
+  const managedHandles = new Set();
+  for (const w of workers) {
+    if (!w?.dispatchId) continue;
+    const sid = stripOrcaSessionPrefix(w.orcaSessionId || w.sessionId || w.projection?.orcaSessionId);
+    if (sid) handledSessionIds.add(sid);
+    if (w.agentTerminalHandle) managedHandles.add(w.agentTerminalHandle);
+    if (w.resource?.terminalHandle) managedHandles.add(w.resource.terminalHandle);
+    const owners = [w.parentSessionId, w.coordinatorSessionId, w.callerSessionId, w.fromSessionId, w.sourceSessionId];
+    if (!owners.some(id => stripOrcaSessionPrefix(id) === cleanParentId) && !(runId && w.runId === runId)) continue;
+    const reason = w.resource?.retainedReason || w.terminalState === "retained" ? "USER_RETAINED" :
+      ACTIVE_STATES.has(w.workerState) || ACTIVE_STATES.has(w.projection?.stage?.activity) ? "ACTIVE_SUBAGENT_STATE" :
+      "ORCA_MANAGED_WORKER";
+    skipped.push({kind: "orchestration_worker", dispatchId: w.dispatchId, reason});
   }
 
   // 2. Child agent panes / subagent sessions linked strictly to the retired session
@@ -1184,7 +1201,11 @@ export function cleanupSubagentsForSession({
         skipped.push({ kind: "terminal", orcaSessionId: cid, reason: "MISSING_TERMINAL_HANDLE" });
         continue;
       }
-      const args = ["terminal", "close", "--terminal", handle, "--tab", "--json"];
+      if (managedHandles.has(handle)) {
+        skipped.push({ kind: "terminal_subagent", orcaSessionId: cid, reason: "ORCA_MANAGED_WORKER" });
+        continue;
+      }
+      const args = ["terminal", "close", "--terminal", handle, "--json"];
       if (dryRun) {
         released.push({ kind: "terminal_subagent", orcaSessionId: cid, terminalHandle: handle, dryRun: true, args });
       } else {
@@ -1601,9 +1622,14 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
   const kind = String(flags.kind || summary.kind || matched?.kind || "chat")
     .trim()
     .toLowerCase();
-  const workers = flags.cleanupSubagents || kind === "chat"
-    ? listOrcaWorkers(flags.orcaExe, flags.mockWorkersFile)
-    : [];
+  const workers = listOrcaWorkers(flags.orcaExe, flags.mockWorkersFile);
+  const managed = workers.some(w =>
+    (sessionId && stripOrcaSessionPrefix(w.orcaSessionId || w.sessionId || w.projection?.orcaSessionId) === sessionId) ||
+    [w.agentTerminalHandle, w.resource?.terminalHandle].some(handle => handle &&
+      [matched?.paneKey, matched?.terminalHandle, matched?.handle, flags.terminal, summary.terminalHandle].includes(handle)));
+  if (managed) {
+    return { exitCode: 0, payload: {ok: false, skipped: true, mode: "archive-old", reason: "ORCA_MANAGED_WORKER"} };
+  }
   const chatCloseCmd = kind === "chat" || flags.cleanupSubagents
     ? detectOrcaChatCloseCommand(flags.orcaExe)
     : null;
@@ -1639,34 +1665,17 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
       };
     }
     primaryAction = "terminal_close";
-    args = ["terminal", "close", "--terminal", handle, "--tab", "--json"];
+    args = ["terminal", "close", "--terminal", handle, "--json"];
     meta = { orcaSessionId: sessionId || null, terminalHandle: handle };
   } else {
     const psMatched = psIndex.bySessionId.get(sessionId) || null;
     const turnOutcome = extractAgentOutcome(matched, psMatched);
     const failedBadgeStuck = turnOutcome === "failure";
 
-    // Check if this chat session is an orchestration-owned settled worker dispatch first.
-    const ownedWorker = workers.find((w) => {
-      const wSid = stripOrcaSessionPrefix(w?.orcaSessionId || w?.sessionId || "");
-      const rel = String(w?.resource?.releaseState || w?.terminalState || "").toLowerCase();
-      return (
-        wSid === sessionId &&
-        w?.dispatchId &&
-        !w?.resource?.retainedReason &&
-        rel !== "retained" &&
-        rel !== "already_released"
-      );
-    });
-
     const baseTitle = flags.title || summary.title || matched?.title || psMatched?.conversationName || sessionId;
     const renamedTitle = formatArchivedTitle(baseTitle, summary.generation, flags.nextGen);
 
-    if (ownedWorker) {
-      primaryAction = "orchestration_worker_release";
-      args = ["orchestration", "worker-release", "--dispatch", String(ownedWorker.dispatchId), "--json"];
-      meta = { orcaSessionId: sessionId, dispatchId: String(ownedWorker.dispatchId), failedBadgeStuck };
-    } else if (chatCloseCmd) {
+    if (chatCloseCmd) {
       primaryAction = "chat_close";
       args = [...chatCloseCmd, "--session", sessionId, "--json"];
       meta = { orcaSessionId: sessionId, renamedTitle, failedBadgeStuck };

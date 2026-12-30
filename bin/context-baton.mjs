@@ -41,6 +41,7 @@ import {
   normalizeRowsWithDecisions,
   filterSessionRows,
   writeDashboardHtml,
+  writeResourceDashboard,
 } from "../src/dashboard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,6 +81,7 @@ Commands:
   history           List session succession chain (alias: session-list)
   session-list      Read-only view of active & superseded sessions
   dashboard         Generate self-contained static HTML session overview
+  resources         Inspect local Orca memory, workers and release receipts
   transcript-add    Redacted incremental user transcript archive
   transcript-search Search archived user transcript snippets within a strict budget
   decision-add      Append or update a discussion/decision ledger entry
@@ -98,6 +100,8 @@ Trusted state options:
   decision-list [--status <status>] [--topic <substring>] [--session <id>]
   history [--cwd <dir>] [--scope <name>] [--query <text>] [--table] [--html <outPath>] [--json]
   dashboard --out <path> [--cwd <dir>] [--scope <name>] [--query <text>] [--json]
+  resources [--run <id>] [--watch] [--html <path>] [--json]   Read only, --watch repeats every 5 min
+  resources --run <id> --release <dispatch> --apply           Retry one overdue worker
   baton prepare --generation N --to-session <id> [--timeout-ms N] [--input <file>]
   baton verify [--accept-branch-change] [--accept-worktree-move] [--allow-dirty]
   abort-handoff [--reason <text>] [--timeout-ms <minimum age>] [--force]
@@ -467,6 +471,43 @@ function runStress(args) {
   if (!result.ok) process.exitCode = 1;
 }
 
+async function runResources(args) {
+  const { values } = parseArgs({ args, options: {
+    json: { type: "boolean" }, html: { type: "string" }, watch: { type: "boolean" },
+    run: { type: "string" }, release: { type: "string" }, apply: { type: "boolean" },
+  } });
+  const { DEFAULT_ORCA_EXE, orcaResources, retryOrcaRelease } = await import("../scripts/orca-rollover-hook.mjs");
+  const exe = process.env.ORCA_EXE || DEFAULT_ORCA_EXE;
+  if (values.apply || values.release !== undefined) {
+    if (!values.apply || !values.run?.trim() || !values.release?.trim() || values.watch || values.html !== undefined) {
+      throw new Error("Use --run <id> --release <dispatch> --apply without --watch or --html");
+    }
+    let result;
+    try { result = retryOrcaRelease(exe, values.run, values.release); }
+    catch { result = {ok: false, reason: "RELEASE_UNCONFIRMED"}; }
+    console.log(JSON.stringify(result));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  const scan = () => {
+    try {
+      const report = orcaResources(exe, values.run);
+      if (values.html) writeResourceDashboard(values.html, report);
+      if (values.json) console.log(JSON.stringify(report));
+      else {
+        console.log(`${report.at}  RAM ${report.memory.usedPct}%  launches=${report.memory.paused ? "paused" : "allowed"}  overdue=${report.overdue}  confirmed=${report.confirmed}`);
+        console.table(report.counts);
+        if (report.review.length) console.table(report.review);
+      }
+    } catch {
+      console.error(JSON.stringify({at: new Date().toISOString(), ok: false, reason: "ORCA_SCAN_FAILED"}));
+      if (!values.watch) process.exitCode = 1;
+    }
+  };
+  scan();
+  if (values.watch) setInterval(scan, 5 * 60 * 1000);
+}
+
 async function runWatch(args) {
   const value = { type: "string" };
   const repeated = { type: "string", multiple: true };
@@ -638,6 +679,8 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   runDemo();
 } else if (cmd === "watch") {
   await runWatch(rest);
+} else if (cmd === "resources") {
+  await runResources(rest);
 } else if (cmd === "snapshot") {
   runSnapshot(rest);
 } else if (cmd === "check") {

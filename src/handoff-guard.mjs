@@ -22,10 +22,20 @@ export function isProcessAlive(pid) {
   }
 }
 
+export function memoryStatus(freeBytes, totalBytes, limit = Number(process.env.CONTEXT_BATON_MEMORY_LIMIT_PCT ?? 85)) {
+  if (!Number.isFinite(limit) || limit <= 0 || limit > 100) throw new Error("Invalid CONTEXT_BATON_MEMORY_LIMIT_PCT");
+  if (!(Number.isFinite(totalBytes) && totalBytes > 0 && Number.isFinite(freeBytes) && freeBytes >= 0)) {
+    throw new Error("Host memory information unavailable");
+  }
+  const used = Math.max(0, (totalBytes - freeBytes) * 100 / totalBytes);
+  return { freeBytes, totalBytes, usedPct: Math.round(used * 10) / 10, limit, paused: used >= limit || freeBytes < 3 * GiB };
+}
+
 export function checkRotation({
   oldSessionId,
   history = [],
   freeBytes,
+  totalBytes,
   now = Date.now(),
   forceRetryPending = false,
   pendingTtlMs = DEFAULT_PENDING_TTL_MS,
@@ -61,6 +71,10 @@ export function checkRotation({
     throw new Error(
       "Low available host memory; keep the current session and release finished workers first. No agent started."
     );
+  }
+  if (totalBytes !== undefined) {
+    const memory = memoryStatus(freeBytes, totalBytes);
+    if (memory.paused) throw new Error(`Host memory reached the ${memory.limit}% limit. No agent started.`);
   }
   if (
     safeHistory.some((h) => {
@@ -253,13 +267,14 @@ export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_R
             w.terminalState === "reclaimable" &&
             r?.ownerDispatchId === w.dispatchId &&
             r.ownershipState === "owned" &&
-            r.releaseState === "reclaimable" &&
+            ["reclaimable", "not_requested"].includes(r.releaseState) &&
             !r.retainedReason &&
             p?.host?.kind === "local" &&
             p?.stage?.activity === "done" &&
             p?.liveness?.verdict === "live" &&
-            r.autoReleaseAt != null &&
-            Number(new Date(r.autoReleaseAt)) <= now
+            !p.attention?.requiresAction &&
+            (Number.isSafeInteger(r.autoReleaseAt) || (typeof r.autoReleaseAt === "string" && /^\d{4}-\d\d-\d\dT/.test(r.autoReleaseAt))) &&
+            Number(new Date(r.autoReleaseAt)) > 0 && Number(new Date(r.autoReleaseAt)) <= now
           );
         })
         .map((w) => w.dispatchId)

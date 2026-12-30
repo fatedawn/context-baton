@@ -15,7 +15,7 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "pa
 function runCli(args, input) {
   // Keep watch fixtures independent of host load. The guard tests cover low memory.
   const preloads = args[0] === "watch"
-    ? ["--import", "data:text/javascript,import os from 'node:os'%3B os.freemem=()=>8*1024**3"]
+    ? ["--import", "data:text/javascript,import os from 'node:os'%3B os.freemem=()=>8*1024**3%3B os.totalmem=()=>16*1024**3"]
     : [];
   return execFileSync(process.execPath, [...preloads, BIN, ...args], {
     encoding: "utf8",

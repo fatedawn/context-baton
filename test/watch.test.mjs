@@ -14,6 +14,18 @@ function mkTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+test("memory pressure pauses new launches before writes, then clears on the next tick", () => {
+  const opts = {
+    session: {sessionId: "primary", tokens: 210000, output: IDLE_OUTPUT},
+    totalRamBytes: 40 * GiB, freeRamBytes: 6 * GiB,
+    onRollover: () => assert.fail("must not launch under pressure"),
+  };
+  const blocked = runWatchTick({...opts, apply: true});
+  assert.equal(blocked.reason, "ROTATION_GUARD_BLOCKED");
+  assert.match(blocked.error, /85%/);
+  assert.equal(runWatchTick({...opts, freeRamBytes: 7 * GiB}).action, "would_rollover");
+});
+
 test("watch --once below threshold takes no action", () => {
   const dir = mkTmpDir("cb-watch-");
   try {

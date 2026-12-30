@@ -59,12 +59,22 @@ Short tasks `<60K` tokens, tight cache-warm editing loops, or `UNKNOWN`/`WAITING
 - **Fail-closed retirement rules** (`scripts/orca-rollover-hook.mjs` & `scripts/orca-archive-adapter.example.mjs`):
   - **No physical deletion (`HOST_CONTRACT.md`)**: Never calls destructive session deletion; transcripts remain readable via `orca agent read <id>`.
   - **Confirmed healthy successor required**: Refuses to close/archive a retired session unless a distinct `supersededBy` session is confirmed open, healthy (`outcome !== "failure"`), not still launching, bound to the matching worktree, and backed by a verified handoff file.
-  - **Subagent & terminal release**: Closes retired `terminal` tabs via `orca terminal close --terminal <handle> --tab --json` and releases settled supervised workers via `orca orchestration worker-release --dispatch <id> --json`, while skipping `DEFAULT_PROTECTED_SESSION_IDS`, `working`/`running`/`streaming` sessions, and user-retained (`worker-keep-open`) workers.
+  - Ordinary terminal cleanup targets one retired pane. The adapter defers supervised workers to Orca, which can honor a new turn or Keep open as the close begins.
   - **Documented Orca CLI gaps & clean fallback**:
     - `ORCA_CHAT_CLOSE_UNAVAILABLE`: Orca's CLI currently exposes `orca chat rename` (`agentSession.rename`) only; closing `structured-agent-session-*` tabs (`agent_session_tabs`) is renderer-owned. Until `orca chat close` / `orca chat archive` lands upstream, the adapter falls back non-destructively to a compact `[已归档] <title>` rename while keeping active session titles calm and clean (no `[接N]` clutter).
     - `ORCA_CHAT_DISMISS_FAILURE_UNAVAILABLE`: Orca workspace cards bubble up a red `Failed` badge from any open row in `agent_session_tabs` whose `lastTurn.outcome === "failure"`. `preview-cleanup` pinpoints the exact retired session IDs causing the badge so they can be closed once in the Orca UI without deleting history.
 
 ---
+
+## Orca resource checks
+
+On Orca 1.4.323, enable **Settings → Orchestration → Auto-close finished workers** for native two-minute cleanup. A worker can be kept open by policy or by the user. Closing the desktop window can leave terminals running.
+
+Run `context-baton resources --watch --html resources.html --json` for a local scan every five minutes. Refresh the HTML file to see the latest successful snapshot. JSON lines include run and dispatch IDs for follow-up. Use `--run <id>` to select one run. Without it, Orca lists the bound run or all local runs outside a bound terminal. Each scan pages through the inventory and checks up to ten unresolved records within a time budget. A failed scan leaves the previous dashboard in place. Use `ORCA_EXE` for a nonstandard CLI location.
+
+Only after checking that a completed worker is still idle and no one wants to keep it open, use `context-baton resources --run <run-id> --release <dispatch-id> --apply`. This one-shot command requires a local, owned worker with a deadline at least 60 seconds in the past. It checks the current owner, wait state and receipt. Orca treats an explicit release as an override, so avoid concurrent Keep open or reassignment during this command. A release can succeed with no readable archive. Save any needed output first. Pending and unknown states are reported for inspection and cannot trigger this retry.
+
+中文提示：自动回收由 Orca 负责。巡检只读，记录数包含历史任务。手动重试前先保存需要的内容，确认无人继续使用该任务，避免同时选择保留或重新分派。若宿主没有提供可读归档，关闭后可能无法恢复输出。状态未知时请在 Orca 核实，勿按进程名批量关闭。
 
 <a id="中文配置指南"></a>
 

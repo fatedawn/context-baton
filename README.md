@@ -7,7 +7,7 @@
 *让 Orca 与 T3 Code 的长任务一直保持轻量高速，在上下文膨胀前自动安全切窗并交接。*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#实证与快速开始)
@@ -32,6 +32,14 @@
 | **Prompt Cache 命中率 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **均保持 -55.2%** |
 
 ![context-baton 如何省下 55%–97% AI 编程 Token](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.zh-CN.jpg)
+
+## v1.7.0 资源巡检
+
+运行 `context-baton resources --html resources.html` 查看本机内存、Orca 受管任务和释放回执。加上 `--watch` 每五分钟刷新文件，或用 `--json` 获取机器可读数据。巡检不关闭会话。请在 Orca 的 Settings → Orchestration 检查 Auto-close finished workers。已完成的受管任务由 Orca 在宽限期结束后回收，Keep open 和追加任务由宿主处理。
+
+当内存使用率达到 85% 或可用量低于 3 GiB 时，`watch` 暂停启动接替会话，下次轮询重新判断。可用 `CONTEXT_BATON_MEMORY_LIMIT_PCT` 调整百分比。既有任务和从其他工具启动的任务不受限制。
+
+释放完成不保证存在可恢复的归档。对逾期、等待释放或结果未知的任务，先看[核对与重试说明](./SETUP.md#orca-resource-checks)。
 
 ## v1.6.0 演练与交接确认
 

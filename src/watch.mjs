@@ -177,6 +177,7 @@ export function runWatchTick({
   apply = false,
   history = [],
   freeRamBytes = os.freemem(),
+  totalRamBytes = os.totalmem(),
   onRollover = null,
   archiveOld = null,
   requireConfirmedSuccessor = false,
@@ -266,6 +267,7 @@ export function runWatchTick({
       oldSessionId: sessionId,
       history,
       freeBytes: freeRamBytes,
+      totalBytes: onRollover ? totalRamBytes : undefined,
       now,
     });
   } catch (err) {

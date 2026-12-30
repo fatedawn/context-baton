@@ -9,6 +9,9 @@ import {
   DEFAULT_PROTECTED_SESSION_IDS,
   ORCA_CLI_GAPS,
   extractLaunchOutcome,
+  listOrcaWorkers,
+  orcaResources,
+  retryOrcaRelease,
   formatArchivedTitle,
   formatSuccessorTitle,
   matchWorktreeByCwd,
@@ -22,6 +25,24 @@ const HOOK_SCRIPT = path.resolve(__dirname, "..", "scripts", "orca-rollover-hook
 const ADAPTER_SCRIPT = path.resolve(__dirname, "..", "scripts", "orca-archive-adapter.example.mjs");
 const IDLE_OUTPUT = "assistant: All checks passed.\n──────────\n› \n──────────\n";
 const GiB = 1024 ** 3;
+
+test("Orca inventory follows full local pages and never accepts an incomplete snapshot", () => {
+  const dir = mkTmpDir("cb-pages-");
+  try {
+    const mock = writeMockOrcaCli(dir);
+    const first = { workers: [{dispatchId: "one"}], page: { total: 2, hasMore: true, nextCursor: "opaque+2" } };
+    const second = { workers: [{dispatchId: "two"}], page: { total: 2, hasMore: false, nextCursor: null } };
+    mock.setState({pages: {start: first, "opaque+2": second}});
+    assert.deepEqual(listOrcaWorkers(mock.cliPath).map(w => w.dispatchId), ["one", "two"]);
+    assert.match(fs.readFileSync(mock.callsPath, "utf8"), /"--full"/);
+    for (const bad of [null, first, {...second, workers: first.workers}, {...second, workers: []}]) {
+      mock.setState({pages: {start: first, "opaque+2": bad}});
+      assert.throws(() => listOrcaWorkers(mock.cliPath));
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
 
 function mkTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -55,7 +76,16 @@ if (args[0] === "agent-context") {
 } else if (cmd2 === "worktree ps") {
   out({ ok: true, result: { worktrees: state.worktreePs || [] } });
 } else if (cmd2 === "orchestration worker-list") {
+  if (state.pages) {
+    const cursor = args.includes("--cursor") ? args[args.indexOf("--cursor") + 1] : "start";
+    out({ok: true, result: state.pages[cursor]});
+  }
   out({ ok: true, result: { workers: state.workers || [] } });
+} else if (cmd2 === "diagnostics memory") {
+  out({ok: true, result: {totalMemory: 424242, details: "private fixture"}});
+} else if (cmd2 === "orchestration worker-show") {
+  const changed = fs.readFileSync(${JSON.stringify(callsPath)}, "utf8").includes("worker-release");
+  out({ok: true, result: changed ? state.after : state.before});
 } else if (cmd2 === "agent show") {
   const idArg = (args.find((a) => a.startsWith("orca_session_id:")) || args[2] || "").replace(/^orca_session_id:/, "");
   const hit = (state.agents || []).find((a) => a.orcaSessionId === idArg);
@@ -110,6 +140,7 @@ if (args[0] === "agent-context") {
   out({ ok: true, result: { renamed: true } });
 } else if (cmd2 === "orchestration worker-release") {
   const dIdx = args.indexOf("--dispatch");
+  if (state.receipt) out({ok: true, result: state.receipt});
   out({ ok: true, result: { status: "released", dispatchId: args[dIdx + 1] } });
 } else {
   out({ ok: false, error: "unknown_mock_cmd:" + args.join(" ") }, 1);
@@ -136,6 +167,53 @@ if (args[0] === "agent-context") {
     },
   };
 }
+
+test("resource scans only observe, and retry requires matching ownership, no wait, receipt and readback", () => {
+  const dir = mkTmpDir("cb-resources-");
+  try {
+    const mock = writeMockOrcaCli(dir);
+    const resource = {id: "r", ownerDispatchId: "task", ownershipState: "owned", retainedReason: null,
+      terminalHandle: "handle", releaseState: "not_requested", autoReleaseAt: "2026-01-01T00:00:00Z"};
+    const projection = {stage: {activity: "done"}, host: {kind: "local"}, liveness: {verdict: "live"},
+      resource: {terminalState: "reclaimable"}};
+    const w = {dispatchId: "task", runId: "run", workerState: "succeeded", dispatchStatus: "completed",
+      terminalState: "reclaimable", agentTerminalHandle: "handle", resource, projection};
+    const before = {dispatch: {id: "task", runId: "run", status: "completed"}, handedOnTo: null,
+      worker: {dispatchId: "task", state: "succeeded"}, terminal: {handle: "handle", preview: "private fixture"},
+      observation: {exactWorker: true, status: "live", agentWait: null}, terminalResource: resource, projection};
+    const after = {...before, terminalResource: {...resource, releaseState: "released",
+      releaseCompletedAt: "2026-01-01T00:02:00Z", archive: {status: "unavailable"}}};
+    const fixture = {workers: [w], before, after, receipt: {dispatchId: "task", state: "released"}};
+    mock.setState(fixture);
+    const report = orcaResources(mock.cliPath);
+    assert.equal(report.overdue, 1);
+    assert.equal(report.orcaBytes, 424242);
+    assert.equal(report.review[0].check, "live");
+    assert.doesNotMatch(JSON.stringify(report), /private fixture/);
+    assert.ok(!mock.readCalls().some(a => a[1] === "worker-release"));
+    const retry = changes => {
+      mock.clearCalls();
+      mock.setState({...fixture, ...changes});
+      return retryOrcaRelease(mock.cliPath, "run", "task");
+    };
+    for (const changes of [
+      {workers: [{...w, terminalState: "retained"}]},
+      {workers: [{...w, resource: {...resource, autoReleaseAt: null}}]},
+      {before: {...before, observation: {...before.observation, agentWait: {}}}},
+      {before: {...before, terminalResource: {...resource, retainedReason: "user_requested"}}},
+      {before: {...before, handedOnTo: "follow-up"}},
+    ]) {
+      assert.equal(retry(changes).ok, false);
+      assert.ok(!mock.readCalls().some(a => a[1] === "worker-release"));
+    }
+    assert.equal(retry({receipt: {dispatchId: "task", state: "retained"}}).ok, false);
+    assert.equal(retry({after: before}).ok, false);
+    assert.deepEqual(retry({}), {ok: true, reason: "RELEASED", archive: "unavailable"});
+    assert.equal(mock.readCalls().filter(a => a[1] === "worker-release").length, 1);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
 
 function runHook(args, envExtra = {}) {
   try {
@@ -436,7 +514,7 @@ test("mocked CLI: terminal close & settled subagent release/cleanup (never touch
         },
       ],
       workers: [
-        // Settled orchestration worker -> MUST release via `orca orchestration worker-release`
+        // Only Orca may close a supervised worker automatically.
         {
           dispatchId: "disp_settled_1",
           parentSessionId: "old-term-main",
@@ -481,11 +559,12 @@ test("mocked CLI: terminal close & settled subagent release/cleanup (never touch
     assert.equal(res.exitCode, 0);
     assert.equal(res.payload.ok, true);
     assert.equal(res.payload.primaryAction, "terminal_close");
-    assert.deepEqual(res.payload.args, ["terminal", "close", "--terminal", "term_main_old", "--tab", "--json"]);
+    assert.deepEqual(res.payload.args, ["terminal", "close", "--terminal", "term_main_old", "--json"]);
 
     // Verify subagent outcomes
     const releasedIds = res.payload.subagents.released.map((r) => r.dispatchId || r.orcaSessionId);
-    assert.deepEqual(releasedIds, ["disp_settled_1", "sub-term-settled"]);
+    assert.deepEqual(releasedIds, ["sub-term-settled"]);
+    assert.ok(!mock.readCalls().some(args => args[1] === "worker-release"));
 
     assert.equal(res.payload.subagents.fallbackArchived.length, 1);
     assert.equal(res.payload.subagents.fallbackArchived[0].orcaSessionId, "sub-chat-settled");
@@ -494,6 +573,7 @@ test("mocked CLI: terminal close & settled subagent release/cleanup (never touch
     const skippedMap = new Map(
       res.payload.subagents.skipped.map((s) => [s.dispatchId || s.orcaSessionId, s.reason])
     );
+    assert.equal(skippedMap.get("disp_settled_1"), "ORCA_MANAGED_WORKER");
     assert.equal(skippedMap.get("disp_running_2"), "ACTIVE_SUBAGENT_STATE");
     assert.equal(skippedMap.get("disp_retained_3"), "USER_RETAINED");
     assert.equal(skippedMap.get("sub-chat-active"), "ACTIVE_SUBAGENT_STATE");

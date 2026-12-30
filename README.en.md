@@ -7,7 +7,7 @@
 *Keep long Orca & T3 Code sessions lean and fast. Save top-tier reasoning quota (~96.8% modeled) and cut worker input tokens (~47.6%–55.2% modeled) by rolling over cleanly before context rot hits.*
 
 [![CI](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml/badge.svg)](https://github.com/fatedawn/context-baton/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
 [![Tests](https://img.shields.io/badge/tests-128%20passed-success.svg)](#empirical-verification)
@@ -32,6 +32,12 @@ Reproducible **60-turn workload** (9 coordinator turns + 51 worker turns; `12,00
 | **Prompt cache 50% / 80% / 90%** | `3.539M / 1.802M / 1.223M` | `1.585M / 0.807M / 0.548M` | **-55.2% at all rates** |
 
 ![How context-baton saves 55%-97% AI coding tokens](https://raw.githubusercontent.com/fatedawn/context-baton/v1.5.0/docs/hero-relay.jpg)
+
+## Resource checks in v1.7.0
+
+Run `context-baton resources --html resources.html` to inspect memory and local Orca worker receipts. Add `--watch` to refresh the file every five minutes or `--json` for structured output. Scans are read-only. Orca owns automatic cleanup and Keep open. [Check the setup guide](./SETUP.md#orca-resource-checks) for missed deadlines and manual retries.
+
+At 85% memory use or below 3 GiB free, `watch` pauses successor launches and checks again on the next tick. Adjust the percentage with `CONTEXT_BATON_MEMORY_LIMIT_PCT`. Other applications and running workers are unaffected.
 
 ## Dry runs and handoff confirmation in v1.6.0
 
