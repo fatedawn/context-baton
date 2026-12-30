@@ -6,6 +6,7 @@
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
+| [v1.8.2](https://github.com/fatedawn/context-baton/releases/tag/v1.8.2) | Orca 按原会话接力 | 按 ID 核实来源、工作树和窗口类型，传递原模型和思考级别，拦截缺失或冲突的设置。 |
 | [v1.8.1](https://github.com/fatedawn/context-baton/releases/tag/v1.8.1) | 防止重复启动和跨分支交接 | 旧交接单阻止 CLI 再次启动同一来源。确认时比对准备阶段的仓库与分支。T3 拒绝不完整的末条回复，低于阈值跳过正文和 Git。 |
 | [v1.8.0](https://github.com/fatedawn/context-baton/releases/tag/v1.8.0) | 交接复核与按需读取 | 确认时复核双方状态，拦截待回复、截断或忙碌的 T3 快照。低于阈值不读日志，交接后停止监听，避免重复启动。 |
 | [v1.7.1](https://github.com/fatedawn/context-baton/releases/tag/v1.7.1) | 修复 T3 Code 线程识别 | 读取 CLI、MCP 返回的嵌套线程，识别待答、后台任务和活动运行。用量未知时仅供手动交接，工作目录缺失时跳过 Git 快照。 |
@@ -23,6 +24,13 @@
 | [v1.0.2](https://github.com/fatedawn/context-baton/releases/tag/v1.0.2) | 增加自动监听 | 达到阈值后检查空闲状态、重复交接和内存，再生成六段交接。默认只演练，归档前核对接替结果和进程身份。 |
 | [v0.2.0](https://github.com/fatedawn/context-baton/releases/tag/v0.2.0) | 提供命令行 | 加入 `demo`、`snapshot`、`check`、`redact` 和 `bench`。可在本地演示、检查会话和生成 Git 快照。 |
 | [v0.1.0](https://github.com/fatedawn/context-baton/releases/tag/v0.1.0) | 建立基础库 | 识别会话状态，执行内存、冷却和进程身份检查，采集 Git 状态并脱敏。提供首版 T3 快照适配器。 |
+
+## [1.8.2] - 2026-12-30
+
+- Orca launch now requires a unique settled local source. Preserve the provider, surface, worktree, model and reasoning level, including levels encoded in a model selector. Reject missing or conflicting settings before launch.
+- Require a confirmed prompt receipt for the selected surface. Use the stable Orca ID for duplicate checks across provider thread changes.
+- In-memory watch calls with an explicit Orca ID also reserve the handoff file. A failed or uncertain launch leaves that reservation in place and exposes a bounded hook error code.
+- Existing integrations must supply source metadata. A prior handoff file requires reconciliation with the host before retry. This release does not install a background service.
 
 ## [1.8.1] - 2026-12-30
 

@@ -10,6 +10,10 @@ Start with one snapshot. The JavaScript adapter evaluates a supplied object and 
 
 v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子发布交接单。请使用支持硬链接的本地目录，每个来源使用唯一的会话 ID。相同交接单已存在时返回 `HANDOFF_EXISTS` 并退出。遇到失败先检查宿主，只有确认没有接替会话时才移走旧交接单并重试。改换交接目录会失去这项防重保护。
 
+### Orca
+
+v1.8.2 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源提供 orcaSessionId 时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
+
 ### T3 Code
 
 适配器可直接接收 T3 CLI 的 JSON 或 MCP `t3_thread_read` 的 `structuredContent`。在已配置 T3 CLI 的环境中，可从本项目或解压目录运行以下命令。将 THREAD_ID 换成目标线程编号。只输出门禁结果，不保存聊天内容。
