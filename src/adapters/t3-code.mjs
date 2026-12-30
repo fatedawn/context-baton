@@ -28,7 +28,7 @@ function extractItemText(item) {
 }
 
 function parseNonNegativeTokenCount(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function itemRole(item) {
@@ -90,13 +90,19 @@ function readSnapshot(input) {
   const status = raw.status ?? raw.state ?? "unknown";
   const cwd = raw.cwd || raw.worktreePath || raw.repoPath;
   const finalItem = items.at(-1);
+  const lastStatus = String(finalItem?.status ?? "").trim().toLowerCase();
+  const lastType = String(finalItem?.type ?? "").trim().toLowerCase();
+  const lastRole = itemRole(finalItem);
+  // An MCP page may have older history. Require proof that we have the latest run.
+  const paged = envelope.hasMore || envelope.nextCursor != null || raw.hasMore || raw.nextCursor != null;
   const blocked = Boolean(raw.readOnly || raw.movedTo || hostBlocksRollover(raw, status) ||
     (raw !== envelope && hostBlocksRollover(envelope)) ||
-    items.some(itemIsActive) || finalItem?.type === "user_message" || ["user", "human"].includes(itemRole(finalItem)) ||
+    items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||
+    (lastType && !["assistant_message", "assistant", "agent", "message", "text"].includes(lastType)) ||
     finalItem?.textTruncated || finalItem?.nextTextOffset != null ||
-    ["failed", "cancelled", "interrupted"].includes(finalItem?.status) ||
-    (raw.latestRunId && finalItem?.runId && raw.latestRunId !== finalItem.runId));
-  const tokenCount = parseNonNegativeTokenCount(raw.currentContextTokens ?? raw.inputTokens);
+    (lastStatus && !["completed", "done", "idle"].includes(lastStatus)) ||
+    (raw.latestRunId ? raw.latestRunId !== finalItem?.runId : paged));
+  const tokenCount = parseNonNegativeTokenCount(Object.hasOwn(raw, "currentContextTokens") ? raw.currentContextTokens : raw.inputTokens);
 
   const turnCount =
     typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0
@@ -137,12 +143,12 @@ export function evaluateT3Rollover({
   });
   const idle = norm.id !== "unknown" && !norm.blocked;
   const latest = norm.items.at(-1);
+  const overBudget = norm.tokenCount !== null && norm.tokenCount >= resolvedMaxTokens;
   const core = evaluateRollover({
-    output: idle ? extractItemText(latest).trim() : "",
+    output: idle && overBudget ? extractItemText(latest).trim() : "",
     state: state != null || freeRamBytes !== undefined ? { ...state, oldSessionId: norm.id } : null,
     freeRamBytes,
   });
-  const overBudget = norm.tokenCount !== null && norm.tokenCount >= resolvedMaxTokens;
   // Native T3 messages end with a completed agent item, without a terminal prompt.
   const completedReply = latest?.status === "completed" && latest.type === "assistant_message" &&
     core.classification.reason === "unrecognized_tail_no_idle_prompt";
@@ -177,7 +183,7 @@ export function evaluateT3Rollover({
     reason,
     classification,
     rotationGuard: core.rotationGuard,
-    gitSnapshot: includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null,
+    gitSnapshot: reason === "OVER_BUDGET" && includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null,
   };
 }
 

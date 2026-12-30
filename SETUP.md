@@ -6,7 +6,9 @@
 
 Start with one snapshot. The JavaScript adapter evaluates a supplied object and writes only when asked. It does not connect to a host or close a session. A Markdown summary and the verified state used by SessionStart are separate formats.
 
-启用 `watch --apply` 时，监听器在写出交接单并返回 `rolled_over` 后退出。未配置启动钩子时只写交接单。需要继续监听时，将状态源指向新会话再启动。
+`watch --apply` 写出交接单后，成功或启动回执异常都会停止。未配置启动钩子时只写交接单。需要继续监听时，将状态源指向新会话再启动。
+
+v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子发布交接单。请使用支持硬链接的本地目录，每个来源使用唯一的会话 ID。相同交接单已存在时返回 `HANDOFF_EXISTS` 并退出。遇到失败先检查宿主，只有确认没有接替会话时才移走旧交接单并重试。改换交接目录会失去这项防重保护。
 
 ### T3 Code
 
@@ -16,7 +18,7 @@ Start with one snapshot. The JavaScript adapter evaluates a supplied object and 
 t3 thread show THREAD_ID --messages 1 --json | node --input-type=module -e "import fs from 'node:fs'; import {evaluateT3Rollover} from './src/adapters/t3-code.mjs'; const {status,reason,safeToRollover}=evaluateT3Rollover({thread:fs.readFileSync(0,'utf8')}); console.log({status,reason,safeToRollover})"
 ```
 
-T3 v0.1.13 的线程快照不保证提供当前上下文用量。宿主有可靠读数时填入 `thread.currentContextTokens` 或 `thread.inputTokens`。v1.8.0 起不再把 `tokenCount` 和 `usage` 当作当前用量。缺少用量、只有元数据、末条消息被截断或仍待回复时，保留原会话。MCP 中完整且已完成的 `assistant_message` 无需附加终端提示符。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
+T3 v0.1.13 的线程快照不保证提供当前上下文用量。宿主有可靠读数时填入 `thread.currentContextTokens` 或 `thread.inputTokens`。v1.8.0 起不再把 `tokenCount` 和 `usage` 当作当前用量。缺少用量、只有元数据、末条消息被截断或仍待回复时，保留原会话。MCP 中完整且已完成的 `assistant_message` 无需附加终端提示符。分页结果需用 `latestRunId` 与末条的 `runId` 核实最新回复。仅放行时才按需采集 Git。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
 
 没有可靠读数时，等待空闲并人工核对目标，再用以下函数生成草稿。它不执行门禁，不读取聊天正文来推断进度。仅在已核实本机项目路径后才打开 Git 采集。
 

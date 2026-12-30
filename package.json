@@ -1,6 +1,6 @@
 {
   "name": "context-baton",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Zero-dependency handoffs for coding agents. Verify session state, capture Git snapshots and pass a redacted task summary.",
   "type": "module",
   "license": "MIT",

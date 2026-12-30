@@ -168,6 +168,21 @@ test("ack rechecks source activity, source cleanliness, and successor health", (
   assert.strictEqual(unhealthyResult.state, unhealthy);
 });
 
+test("ack rejects drift even when both live sessions and the caller moved together", () => {
+  const state = staged();
+  for (const session of Object.values(state.sessions)) session.binding.branch = "other";
+  const input = { ...acknowledgement(), binding: state.sessions.new.binding };
+  const result = ack(state, input, time);
+  assert.equal(result.response.code, "FINGERPRINT_MISMATCH");
+  assert.strictEqual(result.state, state);
+  assert.equal(state.active_session_id, "old");
+
+  const previous = staged();
+  delete previous.pending.binding;
+  assert.equal(ack(previous, acknowledgement(), time).response.code, "FINGERPRINT_MISMATCH");
+  assert.ok(prepare(previous, { ...prep(), replace_pending: true }, time).response.ok);
+});
+
 test("ack deadline is inclusive, rejects invalid timeouts and never transfers on expiry", () => {
   const state = staged();
   const deadline = "2026-12-26T10:00:01.000Z";

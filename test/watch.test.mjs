@@ -26,6 +26,18 @@ test("memory pressure pauses new launches before writes, then clears on the next
   assert.equal(runWatchTick({...opts, freeRamBytes: 7 * GiB}).action, "would_rollover");
 });
 
+test("watch prefers the current context count and never falls back from an invalid one", () => {
+  const tick = (usage) => runWatchTick({
+    session: { sessionId: "context", output: IDLE_OUTPUT, ...usage },
+    threshold: 90000, freeRamBytes: 8 * GiB,
+  });
+  assert.equal(tick({ currentContextTokens: 95000 }).action, "would_rollover");
+  assert.equal(tick({ currentContextTokens: 1, inputTokens: 410000 }).reason, "BELOW_THRESHOLD");
+  for (const currentContextTokens of [null, "95000", [95000], 95000.5, -1, Infinity]) {
+    assert.equal(tick({ currentContextTokens, tokens: 410000 }).reason, "TOKEN_COUNT_UNKNOWN");
+  }
+});
+
 test("watch --once below threshold takes no action", () => {
   const dir = mkTmpDir("cb-watch-");
   try {
@@ -50,7 +62,7 @@ test("watch --once below threshold takes no action", () => {
 test("watch skips transcript I/O below budget and when host status blocks a stale prompt", () => {
   const dir = mkTmpDir("cb-watch-read-");
   const statusFile = path.join(dir, "status.json");
-  const opts = { statusFile, transcriptFile: path.join(dir, "missing"), threshold: 90000 };
+  const opts = { statusFile, transcriptFile: path.join(dir, "missing"), threshold: 90000, freeRamBytes: 8 * GiB };
   try {
     fs.writeFileSync(statusFile, JSON.stringify({ tokens: 1 }));
     assert.equal(runWatchTick(opts).reason, "BELOW_THRESHOLD");
@@ -58,7 +70,10 @@ test("watch skips transcript I/O below budget and when host status blocks a stal
       fs.writeFileSync(statusFile, JSON.stringify({ tokens: 95000, output: IDLE_OUTPUT, ...busy }));
       assert.equal(runWatchTick(opts).reason, "SESSION_NOT_IDLE");
     }
-    fs.writeFileSync(statusFile, JSON.stringify({ tokens: 95000 }));
+    fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "prior", tokens: 95000 }));
+    const history = [{ oldSessionId: "prior", newSessionId: "successor" }];
+    assert.equal(runWatchTick({ ...opts, history }).reason, "ROTATION_GUARD_BLOCKED");
+    assert.equal(runWatchTick({ ...opts, freeRamBytes: 1 }).reason, "ROTATION_GUARD_BLOCKED");
     assert.throws(() => runWatchTick(opts), { code: "ENOENT" });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -505,6 +520,27 @@ test("watcher reports bad status as blocked and retries after it becomes valid",
     assert.equal(ticks[0].reason, "WATCH_TICK_ERROR");
     assert.equal(ticks[1].action, "none");
     assert.equal(ticks[1].reason, "BELOW_THRESHOLD");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("watcher stops when a launch may have succeeded but its receipt is malformed", async () => {
+  const dir = mkTmpDir("cb-watch-uncertain-");
+  const signal = AbortSignal.timeout(3000);
+  let launches = 0;
+  try {
+    const result = await startWatcher({
+      session: { sessionId: "uncertain", tokens: 210000, output: IDLE_OUTPUT },
+      cwd: dir, freeRamBytes: 8 * GiB, totalRamBytes: 16 * GiB,
+      intervalMs: 50, apply: true, signal,
+      onRollover() {
+        launches++;
+        return { ok: true, stdout: "{" };
+      },
+    });
+    assert.equal(result.action, "rollover_failed");
+    assert.equal(launches, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
