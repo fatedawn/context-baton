@@ -171,6 +171,7 @@ test("ack rechecks source activity, source cleanliness, and successor health", (
 test("ack deadline is inclusive, rejects invalid timeouts and never transfers on expiry", () => {
   const state = staged();
   const deadline = "2026-12-26T10:00:01.000Z";
+  assert.equal(ack(state, acknowledgement(), "2026-12-26T09:59:59Z").response.code, "INVALID_ARGUMENT");
   const expired = ack(state, acknowledgement(), deadline, { timeoutMs: 1000 });
   assert.equal(expired.response.code, "HANDOFF_TIMEOUT");
   assert.strictEqual(expired.state, state);

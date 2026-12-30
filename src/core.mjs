@@ -685,12 +685,14 @@ export function ack(state, input, committedAt, options = {}) {
   if (!pending) return failed(state, "HANDOFF_PENDING_MISSING", "No handoff is pending");
   if (!record(options)) return failed(state, "INVALID_ARGUMENT", "Expected acknowledgement options");
   const { timeoutMs } = options;
+  const prepared = Date.parse(pending.prepared_at);
+  const committed = Date.parse(committedAt);
+  if (committed < prepared) return failed(state, "INVALID_ARGUMENT", "Acknowledgement predates preparation");
   if (timeoutMs !== undefined) {
-    const prepared = Date.parse(pending.prepared_at);
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(new Date(prepared + timeoutMs).getTime())) {
       return failed(state, "INVALID_ARGUMENT", "timeoutMs must be a positive integer with a valid deadline");
     }
-    if (Date.parse(committedAt) >= prepared + timeoutMs) return failed(state, "HANDOFF_TIMEOUT", "Pending handoff expired");
+    if (committed >= prepared + timeoutMs) return failed(state, "HANDOFF_TIMEOUT", "Pending handoff expired");
   }
   if (pending.to_session_id !== input.to_session_id || pending.baton_id !== input.baton_id ||
       pending.generation !== input.generation || pending.artifact_sha256 !== input.artifact_sha256) {

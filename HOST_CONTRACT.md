@@ -264,6 +264,8 @@ Stages a pending handoff from an idle `active` session to a successor `to_sessio
 
 Atomically commits a staged handoff **only** when `baton_id`, `generation`, `artifact_sha256`, and the successor `binding` all match. Marks `from_session_id` as `superseded` (never deleted) with a `superseded_by` pointer and promotes `to_session_id` to `active`.
 
+Refresh both session records before calling `ack`. The source must still be idle and the successor must be free of errors. Both worktrees must be clean unless `require_clean_worktree` is false. A timestamp before preparation is invalid. A failed check leaves ownership with the source.
+
 Hosts using `context-baton/core` can pass `{ timeoutMs }` as the fourth argument to `ack(state, input, committedAt, options)`. The timeout must be a positive integer in milliseconds. An acknowledgement at or after `prepared_at + timeoutMs` returns `HANDOFF_TIMEOUT` with the original state. Omitting the option preserves the three-argument behavior. The local CLI continues to enforce its stored deadline.
 
 ### Input Schema

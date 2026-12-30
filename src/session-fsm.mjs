@@ -93,7 +93,7 @@ const WAITING_USER_RE = [
   /\[[yY]\/[nN]\]/, /\([yY]\/[nN]\)/,
   /\b(Do you want to|Would you like to|Allow this|Approve this|Confirm|Proceed\?)/i,
   /\b(Press Enter to continue|Waiting for (your |user )?(input|approval|confirmation|answer))/i,
-  /^\s*(Allow|Deny|Approve|Reject)\b.*\?/i,
+  /^\s*(Allow|Deny|Approve|Reject)\b.*\?/im,
   /\bPermission required\b/i,
   /\brequires? (your )?(approval|confirmation)\b/i,
 ];
@@ -141,15 +141,13 @@ export function classifySessionOutput(text, opts = {}) {
       safeToRollover: false,
     };
   }
-  const rawNonEmpty = stripped.lines.filter((l) => l.trim() !== "");
-  const rawLastFewText = rawNonEmpty.slice(-12).join("\n");
-  const scanLines = stripped.lines.filter((l) => !isMarkdownBlockquote(l));
-  const nonEmpty = scanLines.filter((l) => l.trim() !== "");
+  const visible = stripped.lines.filter((l) => l.trim() !== "");
+  const nonEmpty = visible.filter((l) => !isMarkdownBlockquote(l));
   if (nonEmpty.length === 0)
     return { state: "UNKNOWN", reason: "empty_output", errorKind: null, promptStyle: null, safeToRollover: false };
   const tailLines = nonEmpty.slice(-tailSize);
   const tailText = tailLines.join("\n");
-  const lastFewText = nonEmpty.slice(-12).join("\n");
+  const lastFewText = visible.slice(-12).map((line) => line.replace(/^\s*>\s+/, "")).join("\n");
   for (const line of nonEmpty.slice(-10)) {
     for (const re of PROCESSING_RE) {
       if (re.test(line))
@@ -157,7 +155,7 @@ export function classifySessionOutput(text, opts = {}) {
     }
   }
   for (const re of WAITING_USER_RE) {
-    if (re.test(rawLastFewText))
+    if (re.test(lastFewText))
       return { state: "WAITING_USER_ANSWER", reason: `awaiting_user_prompt:${re.source.slice(0, 40)}`, errorKind: null, promptStyle: null, safeToRollover: false };
   }
   if (USAGE_LIMIT_RE.test(tailText))

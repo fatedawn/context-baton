@@ -6,11 +6,10 @@ import {
   evaluateRollover,
   redactSecrets,
 } from "../rollover-core.mjs";
-import { resolveRolloverThreshold } from "../watch.mjs";
+import { hostBlocksRollover, resolveRolloverThreshold } from "../watch.mjs";
 
-const IDLE_STATUSES = new Set(["idle", "completed", "done", "stopped", "ready"]);
 const ACTIVE_ITEM_STATUSES = new Set([
-  "pending", "running", "in_progress", "in-progress", "streaming", "waiting",
+  "pending", "preparing", "queued", "starting", "running", "in_progress", "in-progress", "streaming", "waiting",
   "awaiting_approval", "awaiting-approval", "launching",
 ]);
 
@@ -47,6 +46,19 @@ function itemIsActive(item) {
  * Normalize a T3 Code thread snapshot (object or JSON string) into a compact shape.
  */
 export function normalizeT3Thread(input) {
+  const snapshot = readSnapshot(input);
+  const transcript = snapshot.items
+    .map((item) => {
+      const role = item?.role || item?.createdBy || item?.type || "assistant";
+      const text = extractItemText(item).trim();
+      return text ? `[${role}] ${text}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+  return { ...snapshot, transcript, lastOutput: extractItemText(snapshot.items.at(-1)).trim() };
+}
+
+function readSnapshot(input) {
   let raw;
   if (typeof input === "string") {
     try {
@@ -69,40 +81,22 @@ export function normalizeT3Thread(input) {
       throw new TypeError("Invalid T3 thread metadata.");
     }
   }
-  const itemCandidates = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns];
-  let items = itemCandidates.find((candidate) => Array.isArray(candidate) && candidate.length > 0) ??
-    itemCandidates.find(Array.isArray) ?? [];
-  // MCP pages can arrive newest first. Keep the caller's array intact and compare numeric positions.
-  const position = (value) => {
-    const number = typeof value === "number" ? value : Number(value);
-    return Number.isFinite(number) ? number : null;
-  };
-  const firstPosition = position(items[0]?.position);
-  const lastPosition = position(items.at(-1)?.position);
-  if (firstPosition !== null && lastPosition !== null && firstPosition > lastPosition) {
-    items = [...items].reverse();
-  }
+  let items = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns]
+    .find((candidate) => Array.isArray(candidate) && candidate.length) ?? [];
+  // MCP pages are monotonic, with numeric positions sometimes encoded as strings.
+  if (Number(items[0]?.position) > Number(items.at(-1)?.position)) items = [...items].reverse();
 
-  const transcript = items
-    .map((item) => {
-      const role = item?.role || item?.createdBy || item?.type || "assistant";
-      const text = extractItemText(item).trim();
-      return text ? `[${role}] ${text}` : "";
-    })
-    .filter(Boolean)
-    .join("\n");
-
-  const status = String(raw.status ?? raw.state ?? "unknown").toLowerCase();
+  const id = raw.threadId ?? raw.id;
+  const status = raw.status ?? raw.state ?? "unknown";
   const cwd = raw.cwd || raw.worktreePath || raw.repoPath;
   const finalItem = items.at(-1);
-  const blocked = Boolean(envelope.error || raw.error || envelope.ok === false || raw.ok === false ||
-    envelope.isError === true || raw.isError === true || raw.blocked || raw.archived || raw.activeRunId ||
-    raw.blockedOnThreadWait || (raw.pendingRequestCount ?? 0) !== 0 ||
-    (raw.pendingBackgroundTasks != null && (!Array.isArray(raw.pendingBackgroundTasks) || raw.pendingBackgroundTasks.length)) ||
-    items.some(itemIsActive) || itemRole(finalItem) === "user" || itemRole(finalItem) === "human");
-  const tokenCount =
-    parseNonNegativeTokenCount(raw.inputTokens) ??
-    parseNonNegativeTokenCount(raw.currentContextTokens);
+  const blocked = Boolean(raw.readOnly || raw.movedTo || hostBlocksRollover(raw, status) ||
+    (raw !== envelope && hostBlocksRollover(envelope)) ||
+    items.some(itemIsActive) || finalItem?.type === "user_message" || ["user", "human"].includes(itemRole(finalItem)) ||
+    finalItem?.textTruncated || finalItem?.nextTextOffset != null ||
+    ["failed", "cancelled", "interrupted"].includes(finalItem?.status) ||
+    (raw.latestRunId && finalItem?.runId && raw.latestRunId !== finalItem.runId));
+  const tokenCount = parseNonNegativeTokenCount(raw.currentContextTokens ?? raw.inputTokens);
 
   const turnCount =
     typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0
@@ -110,18 +104,16 @@ export function normalizeT3Thread(input) {
       : parseNonNegativeTokenCount(raw.runCount) ?? items.length;
 
   return {
-    id: String(raw.threadId || raw.id || "").trim() || "unknown",
+    id: typeof id === "string" && id.trim() ? id.trim() : "unknown",
     title: String(raw.title || "Untitled T3 Code thread"),
     cwd: typeof cwd === "string" && cwd.trim() ? cwd : null,
     model: raw.model ?? raw.modelName ?? null,
     driver: raw.driver ?? raw.providerInstanceId ?? raw.provider ?? raw.agent ?? null,
     blocked,
-    status,
+    status: typeof status === "string" ? status.toLowerCase() : "unknown",
     turnCount,
     tokenCount,
     items,
-    transcript,
-    lastOutput: items.length > 0 ? extractItemText(items[items.length - 1]).trim() : "",
   };
 }
 
@@ -137,37 +129,39 @@ export function evaluateT3Rollover({
   freeRamBytes = undefined,
   includeGitSnapshot = false,
 } = {}) {
-  const norm = normalizeT3Thread(thread);
+  const norm = readSnapshot(thread);
   const resolvedMaxTokens = resolveRolloverThreshold({
     model: model ?? norm.model,
     driver: driver ?? norm.driver,
     threshold: maxTokens,
   });
-  const guardState = state !== null && state !== undefined
-    ? { ...state, oldSessionId: state.oldSessionId || (norm.id !== "unknown" ? norm.id : undefined) }
-    : freeRamBytes === undefined
-      ? null
-      : { oldSessionId: norm.id !== "unknown" ? norm.id : undefined };
+  const idle = norm.id !== "unknown" && !norm.blocked;
+  const latest = norm.items.at(-1);
   const core = evaluateRollover({
-    output: norm.lastOutput || norm.transcript,
-    state: guardState,
+    output: idle ? extractItemText(latest).trim() : "",
+    state: state != null || freeRamBytes !== undefined ? { ...state, oldSessionId: norm.id } : null,
     freeRamBytes,
   });
+  const overBudget = norm.tokenCount !== null && norm.tokenCount >= resolvedMaxTokens;
+  // Native T3 messages end with a completed agent item, without a terminal prompt.
+  const completedReply = latest?.status === "completed" && latest.type === "assistant_message" &&
+    core.classification.reason === "unrecognized_tail_no_idle_prompt";
+  const classification = completedReply
+    ? { ...core.classification, state: "COMPLETED", reason: "t3_completed_reply", safeToRollover: true }
+    : core.classification;
 
-  const overBudget = norm.tokenCount !== null ? norm.tokenCount >= resolvedMaxTokens : false;
-
-  let reason = "BELOW_THRESHOLD";
-  if (norm.id === "unknown" || norm.blocked || !IDLE_STATUSES.has(norm.status)) {
+  let reason;
+  if (!idle) {
     reason = "NOT_IDLE";
-  } else if (core.rotationGuard?.ok === false) {
+  } else if (core.rotationGuard?.ok === false || (state?.oldSessionId && state.oldSessionId !== norm.id)) {
     reason = "GUARD_BLOCKED";
   } else if (norm.tokenCount === null) {
     reason = "TOKEN_COUNT_UNKNOWN";
   } else if (!overBudget) {
     reason = "BELOW_THRESHOLD";
-  } else if (!core.classification?.safeToRollover || ["PROCESSING", "WAITING_USER_ANSWER", "ERROR"].includes(core.state)) {
+  } else if (!classification.safeToRollover) {
     reason = "FSM_BLOCKED";
-  } else if (overBudget) {
+  } else {
     reason = "OVER_BUDGET";
   }
 
@@ -181,7 +175,7 @@ export function evaluateT3Rollover({
     overBudget,
     safeToRollover: reason === "OVER_BUDGET",
     reason,
-    classification: core.classification,
+    classification,
     rotationGuard: core.rotationGuard,
     gitSnapshot: includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null,
   };
@@ -199,7 +193,7 @@ export function buildT3HandoffMarkdown({
   nextSteps = [],
   includeGitSnapshot = true,
 } = {}) {
-  const norm = normalizeT3Thread(thread);
+  const norm = readSnapshot(thread);
   const git = includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null;
   const listOrDash = (arr) =>
     Array.isArray(arr) && arr.length > 0 ? arr.map((x) => `- ${x}`).join("\n") : "- None recorded.";

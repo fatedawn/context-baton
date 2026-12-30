@@ -23,7 +23,7 @@ node bin/context-baton.mjs snapshot . --json
 | Host | What works |
 |---|---|
 | Orca | Configure the [watcher and host hooks](./SETUP.md) for rollover. Watch defaults to a dry run. Orca manages worker cleanup. |
-| T3 Code | v1.7.1 reads nested CLI and MCP snapshots. Missing usage blocks automatic rollover. The adapter cannot send messages or reset threads. |
+| T3 Code | Checks CLI and MCP snapshots on demand. Missing usage blocks automatic rollover. The adapter cannot send messages or reset threads. |
 | Codex / Claude Code | Optional SessionStart hook loads verified state. Installing the CLI alone does not enable it. |
 | Deva / DeepSeek Harness | Use a one-shot snapshot and a reviewed summary. No built-in automatic switch. |
 

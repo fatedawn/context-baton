@@ -6,7 +6,7 @@
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
-| [v1.8.0](https://github.com/fatedawn/context-baton/releases/tag/v1.8.0) | Fail-closed handoff and T3 rollover guards | Recheck acknowledgement state, reject unsafe T3 snapshots, detect blockquote approvals, and stop duplicate watcher launches. |
+| [v1.8.0](https://github.com/fatedawn/context-baton/releases/tag/v1.8.0) | 交接复核与按需读取 | 确认时复核双方状态，拦截待回复、截断或忙碌的 T3 快照。低于阈值不读日志，交接后停止监听，避免重复启动。 |
 | [v1.7.1](https://github.com/fatedawn/context-baton/releases/tag/v1.7.1) | 修复 T3 Code 线程识别 | 读取 CLI、MCP 返回的嵌套线程，识别待答、后台任务和活动运行。用量未知时仅供手动交接，工作目录缺失时跳过 Git 快照。 |
 | [v1.7.0](https://github.com/fatedawn/context-baton/releases/tag/v1.7.0) | Orca 资源巡检与内存保护 | 按需查看受管任务、释放回执和归档状态。内存占用达到 85% 或可用量低于 3 GiB 时暂停接替启动，既有任务继续。 |
 | [v1.6.0](https://github.com/fatedawn/context-baton/releases/tag/v1.6.0) | 隔离演练参数与确认时限 | 钩子的 `--apply` 不再触发监听器写入。宿主可限制确认时间，超时保留原会话。改进窄屏看板与键盘操作。 |
@@ -25,9 +25,9 @@
 
 ## [1.8.0] - 2026-12-30
 
-- Recheck source activity and worktree cleanliness at handoff acknowledgement, and reject errored successors before ownership transfer.
-- Make the T3 adapter fail closed on failed envelopes, active or pending items, unanswered user turns, unclosed FSM output, duplicate history, and ambiguous cumulative token usage. Preserve non-empty nested message pages and sort numeric MCP positions correctly.
-- Detect approval prompts inside Markdown blockquotes and stop the continuous watcher after a successful rollover to prevent duplicate launches.
+- Reject acknowledgements dated before preparation. Recheck source activity and worktree cleanliness at handoff acknowledgement, and reject errored successors before ownership transfer.
+- Make the T3 adapter fail closed on failed envelopes, active or pending items, unanswered user turns, unclosed FSM output, duplicate history, and ambiguous cumulative token usage. Read only the latest reply for evaluation and skip message text when building a handoff. Accept completed MCP assistant replies without a terminal prompt. Use `currentContextTokens` or `inputTokens` instead of `tokenCount` and `usage`.
+- Skip transcript reads while below budget or blocked by host activity. Recognize quoted approval prompts. Stop watching the source after `rolled_over` to prevent duplicate launches.
 - Keep the runtime dependency-free and preserve the existing host adapter APIs.
 
 ## [1.7.1] - 2026-12-30

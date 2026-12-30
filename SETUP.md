@@ -6,15 +6,17 @@
 
 Start with one snapshot. The JavaScript adapter evaluates a supplied object and writes only when asked. It does not connect to a host or close a session. A Markdown summary and the verified state used by SessionStart are separate formats.
 
+启用 `watch --apply` 时，监听器在写出交接单并返回 `rolled_over` 后退出。未配置启动钩子时只写交接单。需要继续监听时，将状态源指向新会话再启动。
+
 ### T3 Code
 
-v1.7.1 可直接接收 T3 CLI 的 JSON 或 MCP `t3_thread_read` 的 `structuredContent`。在已配置 T3 CLI 的环境中，可从本项目或解压目录运行以下命令。将 THREAD_ID 换成目标线程编号。只输出门禁结果，不保存聊天内容。
+适配器可直接接收 T3 CLI 的 JSON 或 MCP `t3_thread_read` 的 `structuredContent`。在已配置 T3 CLI 的环境中，可从本项目或解压目录运行以下命令。将 THREAD_ID 换成目标线程编号。只输出门禁结果，不保存聊天内容。
 
 ```sh
-t3 thread show THREAD_ID --messages 0 --json | node --input-type=module -e "import fs from 'node:fs'; import {evaluateT3Rollover} from './src/adapters/t3-code.mjs'; const {status,reason,safeToRollover}=evaluateT3Rollover({thread:fs.readFileSync(0,'utf8')}); console.log({status,reason,safeToRollover})"
+t3 thread show THREAD_ID --messages 1 --json | node --input-type=module -e "import fs from 'node:fs'; import {evaluateT3Rollover} from './src/adapters/t3-code.mjs'; const {status,reason,safeToRollover}=evaluateT3Rollover({thread:fs.readFileSync(0,'utf8')}); console.log({status,reason,safeToRollover})"
 ```
 
-T3 v0.1.13 的线程快照不保证提供当前上下文用量。仅在宿主有可靠读数时填入 `thread.inputTokens`，不要用累计账单、轮次或字符数代替。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
+T3 v0.1.13 的线程快照不保证提供当前上下文用量。宿主有可靠读数时填入 `thread.currentContextTokens` 或 `thread.inputTokens`。v1.8.0 起不再把 `tokenCount` 和 `usage` 当作当前用量。缺少用量、只有元数据、末条消息被截断或仍待回复时，保留原会话。MCP 中完整且已完成的 `assistant_message` 无需附加终端提示符。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
 
 没有可靠读数时，等待空闲并人工核对目标，再用以下函数生成草稿。它不执行门禁，不读取聊天正文来推断进度。仅在已核实本机项目路径后才打开 Git 采集。
 

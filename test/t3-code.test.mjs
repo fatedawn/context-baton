@@ -53,7 +53,10 @@ test("T3 CLI and MCP snapshots keep host identity and fail closed on incomplete 
     const snapshot = { ...cli, inputTokens: 410000, thread: { ...ready, ...change } };
     assert.equal(evaluateT3Rollover({ thread: snapshot }).safeToRollover, false, JSON.stringify(change));
   }
-  assert.equal(evaluateT3Rollover({ thread: { ...mcp, error: "read failed" } }).safeToRollover, false);
+  const reply = { ...mcp, items: [{ type: "assistant_message", status: "completed", text: "Done." }] };
+  for (const change of [{ error: "read failed" }, { ok: false }, { pendingRequestCount: 1 }]) {
+    assert.equal(evaluateT3Rollover({ thread: { ...reply, ...change } }).reason, "NOT_IDLE");
+  }
   assert.equal(evaluateT3Rollover({ thread: { ...ready, status: "waiting", messages } }).safeToRollover, false);
   assert.equal(evaluateT3Rollover({ thread: mcp, freeRamBytes: 1 }).reason, "GUARD_BLOCKED");
   assert.equal(evaluateT3Rollover({ thread: { ...ready, messages: ["Error: failed to connect"] } }).reason, "FSM_BLOCKED");
@@ -149,6 +152,25 @@ test("T3 rollover blocks unknown FSM states, cumulative usage, and duplicate his
   });
   assert.equal(duplicate.safeToRollover, false);
   assert.equal(duplicate.reason, "GUARD_BLOCKED");
+});
+
+test("T3 only reads the latest reply for evaluation and no messages for a handoff", () => {
+  const prior = { position: 1, get text() { throw new Error("unexpected transcript read"); } };
+  const latest = { position: 2, type: "assistant_message", createdBy: "agent", status: "completed", text: "Tests passed.", runId: "r2" };
+  const thread = { threadId: "t", latestRunId: "r2", status: "idle", currentContextTokens: 240000 };
+  const evaluate = (item, change = {}) => evaluateT3Rollover({
+    thread: { thread: { ...thread, ...change }, items: [item, prior] },
+  });
+  assert.equal(evaluate(latest).safeToRollover, true);
+  assert.equal(evaluate(prior, { status: "running" }).reason, "NOT_IDLE");
+  assert.match(buildT3HandoffMarkdown({ thread: { thread, items: [prior] } }), /Turns: 1/);
+  for (const change of [{ type: "user_message", text: "next\n>" }, { textTruncated: true }, { runId: "r1" }, { status: "failed" },
+    { text: "Approve this? [Y/n]" }, { text: "~~~js" }, { text: "" }]) {
+    assert.equal(evaluate({ ...latest, ...change }).safeToRollover, false, JSON.stringify(change));
+  }
+  for (const change of [{ readOnly: true }, { movedTo: {} }, { threadId: {} }, { status: ["idle"] }, { currentContextTokens: 1, inputTokens: 410000 }]) {
+    assert.equal(evaluate(latest, change).safeToRollover, false);
+  }
 });
 
 test("buildT3HandoffMarkdown and writeT3Handoff redact secrets and emit 6 sections", () => {
