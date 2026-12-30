@@ -16,7 +16,7 @@ test("normalizeT3Thread extracts metadata, transcript, and token count from JSON
     title: "Refactor worker loop",
     cwd: process.cwd(),
     status: "idle",
-    usage: { input_tokens: 94000 },
+    inputTokens: 94000,
     items: [
       { role: "user", content: "Clean up worker pool" },
       { role: "assistant", content: [{ type: "text", text: "Done. All tests pass." }] },
@@ -45,7 +45,8 @@ test("T3 CLI and MCP snapshots keep host identity and fail closed on incomplete 
   const mcp = { thread: ready, items: [{ position: 2, createdBy: "agent", text: "Latest" },
     { position: 1, createdBy: "user", text: "Earlier" }] };
   assert.equal(normalizeT3Thread(mcp).lastOutput, "Latest");
-  assert.equal(evaluateT3Rollover({ thread: mcp }).safeToRollover, true);
+  assert.equal(evaluateT3Rollover({ thread: mcp }).safeToRollover, false);
+  assert.equal(evaluateT3Rollover({ thread: { ...mcp, items: [{ role: "assistant", text: "Latest\n>" }] } }).safeToRollover, true);
   for (const change of [{ status: "waiting" }, { status: "unrecognized" }, { activeRunId: "run" },
     { pendingRequestCount: 1 }, { blockedOnThreadWait: true }, { archived: true },
     { pendingBackgroundTasks: [{}] }, { threadId: "" }]) {
@@ -67,7 +68,7 @@ test("evaluateT3Rollover gates rollover on idle status and token budget", () => 
   assert.equal(active.reason, "NOT_IDLE");
 
   const ready = evaluateT3Rollover({
-    thread: { id: "t2", status: "idle", inputTokens: 95000, items: [{ role: "assistant", content: "Done." }] },
+    thread: { id: "t2", status: "idle", inputTokens: 95000, items: [{ role: "assistant", content: "Done.\n>" }] },
     maxTokens: 90000,
   });
   assert.equal(ready.safeToRollover, true);
@@ -76,12 +77,78 @@ test("evaluateT3Rollover gates rollover on idle status and token budget", () => 
 
 test("evaluateT3Rollover keeps below-threshold idle threads open", () => {
   const res = evaluateT3Rollover({
-    thread: { id: "t3", status: "completed", inputTokens: 42000, items: [{ role: "assistant", content: "Ready." }] },
+    thread: { id: "t3", status: "completed", inputTokens: 42000, items: [{ role: "assistant", content: "Ready.\n>" }] },
     maxTokens: 90000,
   });
   assert.equal(res.safeToRollover, false);
   assert.equal(res.overBudget, false);
   assert.equal(res.reason, "BELOW_THRESHOLD");
+});
+
+test("T3 normalization fails closed on unsafe items and preserves non-empty nested pages", () => {
+  const nested = normalizeT3Thread({
+    thread: { threadId: "nested", status: "idle", inputTokens: 100 },
+    items: [],
+    messages: [{ role: "assistant", text: "Nested latest" }],
+  });
+  assert.equal(nested.lastOutput, "Nested latest");
+
+  const ordered = normalizeT3Thread({
+    threadId: "ordered", status: "idle", inputTokens: 100,
+    items: [{ position: "10", text: "latest" }, { position: "2", text: "older" }],
+  });
+  assert.equal(ordered.lastOutput, "latest");
+
+  for (const item of [
+    { role: "assistant", text: "still running", status: "running" },
+    { role: "assistant", text: "awaiting approval", requiresApproval: true },
+    { role: "user", text: "new request" },
+  ]) {
+    const result = evaluateT3Rollover({
+      thread: { threadId: "unsafe-item", status: "idle", inputTokens: 410000, items: [item] },
+      maxTokens: 90000,
+    });
+    assert.equal(result.safeToRollover, false, JSON.stringify(item));
+    assert.equal(result.reason, "NOT_IDLE", JSON.stringify(item));
+  }
+  const failedEnvelope = evaluateT3Rollover({
+    thread: { threadId: "failed-envelope", status: "idle", inputTokens: 410000, ok: false,
+      items: [{ role: "assistant", text: "Done\n>" }] },
+    maxTokens: 90000,
+  });
+  assert.equal(failedEnvelope.safeToRollover, false);
+  assert.equal(failedEnvelope.reason, "NOT_IDLE");
+});
+
+test("T3 rollover blocks unknown FSM states, cumulative usage, and duplicate history", () => {
+  const unclosed = evaluateT3Rollover({
+    thread: { threadId: "fence", status: "idle", inputTokens: 410000,
+      items: [{ role: "assistant", text: "```\npartial" }] },
+    maxTokens: 90000,
+  });
+  assert.equal(unclosed.safeToRollover, false);
+  assert.equal(unclosed.reason, "FSM_BLOCKED");
+
+  const cumulative = evaluateT3Rollover({
+    thread: { threadId: "usage", status: "idle", usage: { input_tokens: 410000 },
+      items: [{ role: "assistant", text: "Done\n>" }] },
+    maxTokens: 90000,
+  });
+  assert.equal(cumulative.tokenCount, null);
+  assert.equal(cumulative.reason, "TOKEN_COUNT_UNKNOWN");
+
+  const duplicate = evaluateT3Rollover({
+    thread: { threadId: "duplicate", status: "idle", inputTokens: 410000,
+      items: [{ role: "assistant", text: "Done\n>" }] },
+    maxTokens: 90000,
+    state: {
+      history: [{ oldSessionId: "duplicate", newSessionId: "successor", ts: "2026-12-26T10:00:00.000Z" }],
+      freeBytes: 8 * 1024 ** 3,
+      totalBytes: 16 * 1024 ** 3,
+    },
+  });
+  assert.equal(duplicate.safeToRollover, false);
+  assert.equal(duplicate.reason, "GUARD_BLOCKED");
 });
 
 test("buildT3HandoffMarkdown and writeT3Handoff redact secrets and emit 6 sections", () => {

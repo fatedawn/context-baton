@@ -700,6 +700,14 @@ export function ack(state, input, committedAt, options = {}) {
   if (!successor) return failed(state, "SESSION_NOT_FOUND", "Successor session not found");
   if (successor.lifecycle === "superseded") return failed(state, "SESSION_SUPERSEDED", "Successor is superseded");
   const source = state.sessions[pending.from_session_id];
+  // Recheck both sides at commit time. The source may have resumed or dirtied its
+  // worktree after prepare, and an errored successor must never become owner.
+  if (source.activity !== "idle" || successor.activity === "error") {
+    return failed(state, "SESSION_NOT_IDLE", "Source or successor is not healthy for handoff");
+  }
+  if (input.require_clean_worktree !== false && !source.git.is_clean) {
+    return failed(state, "WORKTREE_DIRTY", "Source worktree is dirty");
+  }
   if (!sameBinding(successor.binding, input.binding) || !sameRepo(source.binding, input.binding)) {
     return failed(state, "FINGERPRINT_MISMATCH", "Successor binding does not match the handoff repository");
   }

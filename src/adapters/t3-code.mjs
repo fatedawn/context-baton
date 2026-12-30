@@ -9,6 +9,10 @@ import {
 import { resolveRolloverThreshold } from "../watch.mjs";
 
 const IDLE_STATUSES = new Set(["idle", "completed", "done", "stopped", "ready"]);
+const ACTIVE_ITEM_STATUSES = new Set([
+  "pending", "running", "in_progress", "in-progress", "streaming", "waiting",
+  "awaiting_approval", "awaiting-approval", "launching",
+]);
 
 function extractItemText(item) {
   if (typeof item === "string") return item;
@@ -26,6 +30,17 @@ function extractItemText(item) {
 
 function parseNonNegativeTokenCount(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function itemRole(item) {
+  return String(item?.role || item?.createdBy || item?.type || "").trim().toLowerCase();
+}
+
+function itemIsActive(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.pending === true || item.requiresApproval === true) return true;
+  const state = String(item.status || item.state || item.activity || "").trim().toLowerCase();
+  return ACTIVE_ITEM_STATUSES.has(state);
 }
 
 /**
@@ -54,9 +69,19 @@ export function normalizeT3Thread(input) {
       throw new TypeError("Invalid T3 thread metadata.");
     }
   }
-  let items = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns].find(Array.isArray) ?? [];
-  // MCP pages can arrive newest first. Keep the caller's array intact.
-  if (items[0]?.position > items.at(-1)?.position) items = [...items].reverse();
+  const itemCandidates = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns];
+  let items = itemCandidates.find((candidate) => Array.isArray(candidate) && candidate.length > 0) ??
+    itemCandidates.find(Array.isArray) ?? [];
+  // MCP pages can arrive newest first. Keep the caller's array intact and compare numeric positions.
+  const position = (value) => {
+    const number = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(number) ? number : null;
+  };
+  const firstPosition = position(items[0]?.position);
+  const lastPosition = position(items.at(-1)?.position);
+  if (firstPosition !== null && lastPosition !== null && firstPosition > lastPosition) {
+    items = [...items].reverse();
+  }
 
   const transcript = items
     .map((item) => {
@@ -69,14 +94,15 @@ export function normalizeT3Thread(input) {
 
   const status = String(raw.status ?? raw.state ?? "unknown").toLowerCase();
   const cwd = raw.cwd || raw.worktreePath || raw.repoPath;
-  const blocked = Boolean(envelope.error || raw.error || raw.blocked || raw.archived || raw.activeRunId ||
+  const finalItem = items.at(-1);
+  const blocked = Boolean(envelope.error || raw.error || envelope.ok === false || raw.ok === false ||
+    envelope.isError === true || raw.isError === true || raw.blocked || raw.archived || raw.activeRunId ||
     raw.blockedOnThreadWait || (raw.pendingRequestCount ?? 0) !== 0 ||
-    (raw.pendingBackgroundTasks != null && (!Array.isArray(raw.pendingBackgroundTasks) || raw.pendingBackgroundTasks.length)));
+    (raw.pendingBackgroundTasks != null && (!Array.isArray(raw.pendingBackgroundTasks) || raw.pendingBackgroundTasks.length)) ||
+    items.some(itemIsActive) || itemRole(finalItem) === "user" || itemRole(finalItem) === "human");
   const tokenCount =
     parseNonNegativeTokenCount(raw.inputTokens) ??
-    parseNonNegativeTokenCount(raw.tokenCount) ??
-    parseNonNegativeTokenCount(raw.usage?.input_tokens) ??
-    parseNonNegativeTokenCount(raw.usage?.inputTokens);
+    parseNonNegativeTokenCount(raw.currentContextTokens);
 
   const turnCount =
     typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0
@@ -117,9 +143,14 @@ export function evaluateT3Rollover({
     driver: driver ?? norm.driver,
     threshold: maxTokens,
   });
+  const guardState = state !== null && state !== undefined
+    ? { ...state, oldSessionId: state.oldSessionId || (norm.id !== "unknown" ? norm.id : undefined) }
+    : freeRamBytes === undefined
+      ? null
+      : { oldSessionId: norm.id !== "unknown" ? norm.id : undefined };
   const core = evaluateRollover({
     output: norm.lastOutput || norm.transcript,
-    state: state ?? (freeRamBytes === undefined ? null : {}),
+    state: guardState,
     freeRamBytes,
   });
 
@@ -130,10 +161,12 @@ export function evaluateT3Rollover({
     reason = "NOT_IDLE";
   } else if (core.rotationGuard?.ok === false) {
     reason = "GUARD_BLOCKED";
-  } else if (["PROCESSING", "WAITING_USER_ANSWER", "ERROR"].includes(core.state)) {
-    reason = "FSM_BLOCKED";
   } else if (norm.tokenCount === null) {
     reason = "TOKEN_COUNT_UNKNOWN";
+  } else if (!overBudget) {
+    reason = "BELOW_THRESHOLD";
+  } else if (!core.classification?.safeToRollover || ["PROCESSING", "WAITING_USER_ANSWER", "ERROR"].includes(core.state)) {
+    reason = "FSM_BLOCKED";
   } else if (overBudget) {
     reason = "OVER_BUDGET";
   }

@@ -583,6 +583,7 @@ export async function startWatcher({
   ...tickOpts
 } = {}) {
   const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 50 ? intervalMs : DEFAULT_INTERVAL_MS;
+  let lastResult = null;
   const runOne = () => {
     let res;
     try {
@@ -595,30 +596,34 @@ export async function startWatcher({
         apply: Boolean(tickOpts.apply),
       };
     }
+    lastResult = res;
     if (typeof onTick === "function") onTick(res);
     return res;
   };
 
-  const first = runOne();
-  if (once) return first;
+  lastResult = runOne();
+  if (once || lastResult.action === "rolled_over") return lastResult;
 
   return new Promise((resolve) => {
-    const timer = setInterval(() => {
-      if (signal?.aborted) {
-        clearInterval(timer);
-        resolve(first);
-        return;
-      }
+    let done = false;
+    let timer;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve(lastResult);
+    };
+    timer = setInterval(() => {
+      if (signal?.aborted) return stop();
       runOne();
+      if (lastResult.action === "rolled_over") stop();
     }, safeInterval);
 
     if (signal) {
       signal.addEventListener(
         "abort",
-        () => {
-          clearInterval(timer);
-          resolve(first);
-        },
+        stop,
         { once: true }
       );
     }

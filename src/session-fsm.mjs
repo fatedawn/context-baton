@@ -141,6 +141,8 @@ export function classifySessionOutput(text, opts = {}) {
       safeToRollover: false,
     };
   }
+  const rawNonEmpty = stripped.lines.filter((l) => l.trim() !== "");
+  const rawLastFewText = rawNonEmpty.slice(-12).join("\n");
   const scanLines = stripped.lines.filter((l) => !isMarkdownBlockquote(l));
   const nonEmpty = scanLines.filter((l) => l.trim() !== "");
   if (nonEmpty.length === 0)
@@ -155,7 +157,7 @@ export function classifySessionOutput(text, opts = {}) {
     }
   }
   for (const re of WAITING_USER_RE) {
-    if (re.test(lastFewText))
+    if (re.test(rawLastFewText))
       return { state: "WAITING_USER_ANSWER", reason: `awaiting_user_prompt:${re.source.slice(0, 40)}`, errorKind: null, promptStyle: null, safeToRollover: false };
   }
   if (USAGE_LIMIT_RE.test(tailText))

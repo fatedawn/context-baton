@@ -491,3 +491,33 @@ test("watcher reports bad status as blocked and retries after it becomes valid",
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("watcher stops after a successful rollover instead of relaunching the same source", async () => {
+  const dir = mkTmpDir("cb-watch-stop-");
+  const statusFile = path.join(dir, "status.json");
+  const abort = new AbortController();
+  fs.writeFileSync(statusFile, JSON.stringify({ sessionId: "repeat", tokens: 95000, output: IDLE_OUTPUT }));
+  let launches = 0;
+  try {
+    const result = await startWatcher({
+      statusFile,
+      threshold: 90000,
+      intervalMs: 50,
+      apply: true,
+      onRollover: () => {
+        launches++;
+        return { ok: true, supersededBy: "successor" };
+      },
+      signal: abort.signal,
+      onTick(res) {
+        if (res.action === "rolled_over") abort.abort();
+      },
+    });
+    assert.equal(result.action, "rolled_over");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(launches, 1);
+  } finally {
+    abort.abort();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
