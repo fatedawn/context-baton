@@ -1,6 +1,45 @@
 # Setup & Token-Saving Playbook
 
-[English](#english) · [中文配置指南](#中文配置指南)
+[按宿主接入](#host-integration) · [English](#english) · [中文配置指南](#中文配置指南)
+
+## Host integration
+
+Start with one snapshot. The JavaScript adapter evaluates a supplied object and writes only when asked. It does not connect to a host or close a session. A Markdown summary and the verified state used by SessionStart are separate formats.
+
+### T3 Code
+
+v1.7.1 可直接接收 T3 CLI 的 JSON 或 MCP `t3_thread_read` 的 `structuredContent`。在已配置 T3 CLI 的环境中，可从本项目或解压目录运行以下命令。将 THREAD_ID 换成目标线程编号。只输出门禁结果，不保存聊天内容。
+
+```sh
+t3 thread show THREAD_ID --messages 0 --json | node --input-type=module -e "import fs from 'node:fs'; import {evaluateT3Rollover} from './src/adapters/t3-code.mjs'; const {status,reason,safeToRollover}=evaluateT3Rollover({thread:fs.readFileSync(0,'utf8')}); console.log({status,reason,safeToRollover})"
+```
+
+T3 v0.1.13 的线程快照不保证提供当前上下文用量。仅在宿主有可靠读数时填入 `thread.inputTokens`，不要用累计账单、轮次或字符数代替。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
+
+没有可靠读数时，等待空闲并人工核对目标，再用以下函数生成草稿。它不执行门禁，不读取聊天正文来推断进度。仅在已核实本机项目路径后才打开 Git 采集。
+
+```js
+import { buildT3HandoffMarkdown } from "./src/adapters/t3-code.mjs";
+const note = buildT3HandoffMarkdown({
+  thread: snapshot, includeGitSnapshot: false,
+  goal: "修复导入失败", progress: ["已复现空文件报错"],
+  constraints: ["保留原始文件"], nextSteps: ["补空文件回归测试"]
+});
+```
+
+由用户确认后交给新会话。支持 `t3_thread_send` 的宿主也可显式使用 `freshContext: true` 在同一线程开始新上下文。应核对新 runId 和实际接收结果。线程 ID 没变，不能按跨线程归档处理。此选项不会由接力棒自动触发。
+
+### Codex / Claude Code
+
+按项目启用 [Codex hooks](https://developers.openai.com/codex/hooks) 或 [Claude Code hooks](https://code.claude.com/docs/en/hooks#sessionstart)。将 [.codex/hooks.json](./.codex/hooks.json) 中的 SessionStart 规则合并到目标项目的 `.codex/hooks.json` 或 `.claude/settings.local.json`，保留现有规则。命令使用可信安装目录中的脚本绝对路径，例如 `node "/opt/context-baton/scripts/session-start-hook.mjs" --max-chars 2000`。只需新会话接力时将 matcher 设为 `^startup$`。按宿主要求审核并信任钩子。
+
+钩子从目标仓库根目录读取 `baton init` 建立的 `.context-baton` 可信状态。没有状态时无输出，校验失败时只给恢复提示。它通过 `hookSpecificOutput.additionalContext` 注入摘要，不会载入任意 Markdown、自动确认所有权或重启会话。注入的文字仍占模型上下文。
+
+### Deva / DeepSeek Harness / other agents
+
+在目标项目中按需运行 `context-baton snapshot . --json`，核对路径和变更，再用 `context-baton redact` 从标准输入过滤摘要。人工检查输出后只传目标、已验证进度、硬约束、关键文件、Git 状态和下一步。快照不备份文件内容。不要传原始聊天记录或密钥。
+
+可将上述步骤写成一份可选技能。Deva 0.1.17 可通过技能导入使用，DeepSeek Harness 0.2.2-rc.5 可读取项目的 `.agents/skills/context-baton/SKILL.md`。这两种方式都不需要增加后台服务。宿主有原生压缩时优先沿用。需要自动化的 SDK 可接入 [prepare / ack](./HOST_CONTRACT.md)，只有新会话确认接收后才转移所有权。消息入队本身不足以确认交接。
 
 ---
 

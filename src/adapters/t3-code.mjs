@@ -9,7 +9,6 @@ import {
 import { resolveRolloverThreshold } from "../watch.mjs";
 
 const IDLE_STATUSES = new Set(["idle", "completed", "done", "stopped", "ready"]);
-const ACTIVE_STATUSES = new Set(["running", "working", "in_progress", "streaming", "pending"]);
 
 function extractItemText(item) {
   if (typeof item === "string") return item;
@@ -48,17 +47,20 @@ export function normalizeT3Thread(input) {
     throw new TypeError("T3 Code thread must be a plain object or JSON object string.");
   }
 
-  const items = Array.isArray(raw.items)
-    ? raw.items
-    : Array.isArray(raw.messages)
-      ? raw.messages
-      : Array.isArray(raw.turns)
-        ? raw.turns
-        : [];
+  const envelope = raw;
+  if ("thread" in envelope) {
+    raw = envelope.thread;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new TypeError("Invalid T3 thread metadata.");
+    }
+  }
+  let items = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns].find(Array.isArray) ?? [];
+  // MCP pages can arrive newest first. Keep the caller's array intact.
+  if (items[0]?.position > items.at(-1)?.position) items = [...items].reverse();
 
   const transcript = items
     .map((item) => {
-      const role = item?.role || item?.type || "assistant";
+      const role = item?.role || item?.createdBy || item?.type || "assistant";
       const text = extractItemText(item).trim();
       return text ? `[${role}] ${text}` : "";
     })
@@ -66,7 +68,10 @@ export function normalizeT3Thread(input) {
     .join("\n");
 
   const status = String(raw.status ?? raw.state ?? "unknown").toLowerCase();
-  const cwd = raw.cwd || raw.worktreePath || raw.repoPath || process.cwd();
+  const cwd = raw.cwd || raw.worktreePath || raw.repoPath;
+  const blocked = Boolean(envelope.error || raw.error || raw.blocked || raw.archived || raw.activeRunId ||
+    raw.blockedOnThreadWait || (raw.pendingRequestCount ?? 0) !== 0 ||
+    (raw.pendingBackgroundTasks != null && (!Array.isArray(raw.pendingBackgroundTasks) || raw.pendingBackgroundTasks.length)));
   const tokenCount =
     parseNonNegativeTokenCount(raw.inputTokens) ??
     parseNonNegativeTokenCount(raw.tokenCount) ??
@@ -76,14 +81,15 @@ export function normalizeT3Thread(input) {
   const turnCount =
     typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount) && raw.turnCount >= 0
       ? raw.turnCount
-      : items.length;
+      : parseNonNegativeTokenCount(raw.runCount) ?? items.length;
 
   return {
-    id: String(raw.id || raw.threadId || "unknown"),
+    id: String(raw.threadId || raw.id || "").trim() || "unknown",
     title: String(raw.title || "Untitled T3 Code thread"),
-    cwd: String(cwd),
+    cwd: typeof cwd === "string" && cwd.trim() ? cwd : null,
     model: raw.model ?? raw.modelName ?? null,
-    driver: raw.driver ?? raw.provider ?? raw.agent ?? null,
+    driver: raw.driver ?? raw.providerInstanceId ?? raw.provider ?? raw.agent ?? null,
+    blocked,
     status,
     turnCount,
     tokenCount,
@@ -113,23 +119,21 @@ export function evaluateT3Rollover({
   });
   const core = evaluateRollover({
     output: norm.lastOutput || norm.transcript,
-    state,
+    state: state ?? (freeRamBytes === undefined ? null : {}),
     freeRamBytes,
   });
 
-  const isStatusBlocked = ACTIVE_STATUSES.has(norm.status);
-  const isStatusIdle = IDLE_STATUSES.has(norm.status);
   const overBudget = norm.tokenCount !== null ? norm.tokenCount >= resolvedMaxTokens : false;
-  const guardOk = core.rotationGuard ? core.rotationGuard.ok !== false : true;
-  const fsmOk = isStatusIdle ? true : !isStatusBlocked && core.classification.safeToRollover;
 
   let reason = "BELOW_THRESHOLD";
-  if (isStatusBlocked) {
+  if (norm.id === "unknown" || norm.blocked || !IDLE_STATUSES.has(norm.status)) {
     reason = "NOT_IDLE";
-  } else if (!guardOk) {
+  } else if (core.rotationGuard?.ok === false) {
     reason = "GUARD_BLOCKED";
-  } else if (!fsmOk) {
+  } else if (["PROCESSING", "WAITING_USER_ANSWER", "ERROR"].includes(core.state)) {
     reason = "FSM_BLOCKED";
+  } else if (norm.tokenCount === null) {
+    reason = "TOKEN_COUNT_UNKNOWN";
   } else if (overBudget) {
     reason = "OVER_BUDGET";
   }
@@ -142,11 +146,11 @@ export function evaluateT3Rollover({
     tokenCount: norm.tokenCount,
     maxTokens: resolvedMaxTokens,
     overBudget,
-    safeToRollover: Boolean(!isStatusBlocked && guardOk && fsmOk && overBudget),
+    safeToRollover: reason === "OVER_BUDGET",
     reason,
     classification: core.classification,
     rotationGuard: core.rotationGuard,
-    gitSnapshot: includeGitSnapshot ? collectGitSnapshot(norm.cwd) : null,
+    gitSnapshot: includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null,
   };
 }
 
@@ -163,7 +167,7 @@ export function buildT3HandoffMarkdown({
   includeGitSnapshot = true,
 } = {}) {
   const norm = normalizeT3Thread(thread);
-  const git = includeGitSnapshot ? collectGitSnapshot(norm.cwd) : null;
+  const git = includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null;
   const listOrDash = (arr) =>
     Array.isArray(arr) && arr.length > 0 ? arr.map((x) => `- ${x}`).join("\n") : "- None recorded.";
 

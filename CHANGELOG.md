@@ -1,9 +1,32 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## 版本索引 · Release history
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+版本号链接到 GitHub Release。标为开发提交的版本没有独立标签或安装包。下方日期沿用项目开发记录，实际发布时间见 GitHub。
+
+| 版本 | 主要变化 | 对使用者的影响 |
+|---|---|---|
+| [v1.7.1](https://github.com/fatedawn/context-baton/releases/tag/v1.7.1) | 修复 T3 Code 线程识别 | 读取 CLI、MCP 返回的嵌套线程，识别待答、后台任务和活动运行。用量未知时仅供手动交接，工作目录缺失时跳过 Git 快照。 |
+| [v1.7.0](https://github.com/fatedawn/context-baton/releases/tag/v1.7.0) | Orca 资源巡检与内存保护 | 按需查看受管任务、释放回执和归档状态。内存占用达到 85% 或可用量低于 3 GiB 时暂停接替启动，既有任务继续。 |
+| [v1.6.0](https://github.com/fatedawn/context-baton/releases/tag/v1.6.0) | 隔离演练参数与确认时限 | 钩子的 `--apply` 不再触发监听器写入。宿主可限制确认时间，超时保留原会话。改进窄屏看板与键盘操作。 |
+| [v1.5.0](https://github.com/fatedawn/context-baton/releases/tag/v1.5.0) | 校验启动回执，统一脱敏 | 启动钩子须返回 `ok: true`，失败保留原会话。状态文件异常下轮重试。加入纯函数交接接口，精简安装包，减少重复解析。 |
+| [v1.4.1](https://github.com/fatedawn/context-baton/commit/3058397fe77417127c840f04868a13d06b3b67ef) · 开发提交 | Orca 可移植性修正 | 修正 Orca 可执行文件路径和 Antigravity 驱动回退。随 v1.5.0 交付。 |
+| [v1.4.0](https://github.com/fatedawn/context-baton/releases/tag/v1.4.0) | 按模型选择阈值 | 默认阈值改为 20 万，AGY、Antigravity 和 Gemini 系列为 40 万，可显式覆盖。新增 Orca 切窗钩子、精确会话匹配和可选中文显示名。 |
+| [v1.3.1](https://github.com/fatedawn/context-baton/releases/tag/v1.3.1) | 一键演示与双语文档 | 加入 Windows 和 Linux 启动脚本。无参数运行合成演示，文档提供 60 轮任务的 Token 估算与复现方式。 |
+| [v1.3.0](https://github.com/fatedawn/context-baton/releases/tag/v1.3.0) | 历史记录与交接钩子 | 增加历史表格、静态看板和脱敏导出。启动与归档通过独立参数调用，支持关闭自动归档。 |
+| [v1.2.1](https://github.com/fatedawn/context-baton/releases/tag/v1.2.1) | 让防护在命令行生效 | 将多行截断、重复启动和停滞检查接入 `watch`，新增 `guard-check`，统一会话状态名。 |
+| [v1.2.0](https://github.com/fatedawn/context-baton/releases/tag/v1.2.0) | 启动时读取交接 | 新增 `SessionStart` 钩子，校验后注入摘要。提供 Windows 多行参数、重复启动和停滞检查函数，本版需自行调用。 |
+| [v1.1.1](https://github.com/fatedawn/context-baton/releases/tag/v1.1.1) | 交接失败可恢复 | 用日志恢复中断的所有权变更。回滚生成新版本号，旧确认失效。加强正文一致性、凭据检查和归档保护。 |
+| [v1.1.0](https://github.com/fatedawn/context-baton/commit/dc14d0518d2b88f2ff96f1bef6b6a9afa5955b27) · 开发提交 | 引入可信交接 | 绑定仓库与需求文档，加入所有权、准备与确认流程、决策和原文查询。随 v1.1.1 交付。 |
+| [v1.0.2](https://github.com/fatedawn/context-baton/releases/tag/v1.0.2) | 增加自动监听 | 达到阈值后检查空闲状态、重复交接和内存，再生成六段交接。默认只演练，归档前核对接替结果和进程身份。 |
+| [v0.2.0](https://github.com/fatedawn/context-baton/releases/tag/v0.2.0) | 提供命令行 | 加入 `demo`、`snapshot`、`check`、`redact` 和 `bench`。可在本地演示、检查会话和生成 Git 快照。 |
+| [v0.1.0](https://github.com/fatedawn/context-baton/releases/tag/v0.1.0) | 建立基础库 | 识别会话状态，执行内存、冷却和进程身份检查，采集 Git 状态并脱敏。提供首版 T3 快照适配器。 |
+
+## [1.7.1] - 2026-12-30
+
+- Accept T3 CLI `{thread, messages}` and MCP `{thread, items}` snapshots alongside flat objects. Respect MCP item positions and host activity even when the transcript looks idle.
+- Return `TOKEN_COUNT_UNKNOWN` for an idle thread with no current context count. A free-memory sample now activates the guard even without a history object. Skip Git when the project path is absent.
+- Document on-demand host integration. No new background service, automatic session reset or dependencies.
 
 ## [1.7.0] - 2026-12-30
 
@@ -100,7 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Zero-dependency session output state machine (`src/session-fsm.mjs`) supporting `IDLE`, `COMPLETED`, `PROCESSING`, `WAITING_USER_ANSWER`, `ERROR`, and `UNKNOWN` (fail-closed) states.
-- Rotation guardrails (`src/handoff-guard.mjs`): duplicate-handoff prevention, pending-launch TTL recovery, low-RAM gate, 45s cooldown, stale lock reclamation with inode/mtime/content verification, PID identity verification (`verifyPidIdentity`), and safe-release filtering — verified on multi-window parallel Windows runs to cleanly reap accumulated stale workers (`18 -> 1`, `+3.33 GB` free RAM; `53` idle processes stopped, commit `85.4% -> 73.0%`).
+- Rotation guardrails (`src/handoff-guard.mjs`): duplicate-handoff prevention, pending-launch TTL recovery, low-RAM gate, 45s cooldown, stale lock reclamation with inode/mtime/content verification, PID identity verification (`verifyPidIdentity`), and safe-release filtering, verified on multi-window parallel Windows runs to cleanly reap accumulated stale workers (`18 -> 1`, `+3.33 GB` free RAM; `53` idle processes stopped, commit `85.4% -> 73.0%`).
 - Deterministic git snapshot collector (`src/rollover-core.mjs`) with explicit `ok` / `isGitRepo` status, staged/unstaged/untracked counts, and redacted output.
 - T3 Code adapter (`src/adapters/t3-code.mjs`) with `normalizeT3Thread`, `evaluateT3Rollover`, `buildT3HandoffMarkdown`, and atomic `writeT3Handoff`.
 - Reproducible token-savings analytical model (`scripts/bench-model.mjs`) with per-tier coordinator/worker split matching `docs/token-savings.svg`.
