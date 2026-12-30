@@ -168,8 +168,29 @@ test("T3 only reads the latest reply for evaluation and no messages for a handof
     { text: "Approve this? [Y/n]" }, { text: "~~~js" }, { text: "" }]) {
     assert.equal(evaluate({ ...latest, ...change }).safeToRollover, false, JSON.stringify(change));
   }
-  for (const change of [{ readOnly: true }, { movedTo: {} }, { threadId: {} }, { status: ["idle"] }, { currentContextTokens: 1, inputTokens: 410000 }]) {
+  for (const change of [{ readOnly: true }, { movedTo: {} }, { threadId: {} }, { status: ["idle"] }, { currentContextTokens: null, inputTokens: 410000 }, { currentContextTokens: 1, inputTokens: 410000 }]) {
     assert.equal(evaluate(latest, change).safeToRollover, false);
+  }
+});
+
+test("T3 rejects stale pages and non-assistant tails before inspecting a prompt", () => {
+  const thread = { threadId: "t", status: "idle", currentContextTokens: 250000, cwd: process.cwd() };
+  const latest = { type: "assistant_message", createdBy: "agent", status: "completed", runId: "r", text: "Done.\n>" };
+  const evaluate = (item, meta = {}, page = {}) => evaluateT3Rollover({
+    thread: { thread: { ...thread, ...meta }, items: [item], ...page },
+    includeGitSnapshot: true,
+  });
+  for (const change of [{ status: "FAILED" }, { status: "Cancelled" }, { type: "tool_result" }, { role: "system" }]) {
+    assert.equal(evaluate({ ...latest, ...change }).reason, "NOT_IDLE");
+  }
+  assert.equal(evaluate({ ...latest, runId: undefined }, { latestRunId: "r" }).reason, "NOT_IDLE");
+  assert.equal(evaluate(latest, {}, { hasMore: true }).reason, "NOT_IDLE");
+  assert.equal(evaluate(latest, {}, { nextCursor: "more" }).reason, "NOT_IDLE");
+  assert.ok(evaluate(latest, { latestRunId: "r" }, { hasMore: true }).safeToRollover);
+  for (const currentContextTokens of [undefined, 1]) {
+    const result = evaluate({ ...latest, get text() { throw new Error("early read"); } }, { currentContextTokens });
+    assert.equal(result.gitSnapshot, null);
+    assert.equal(result.safeToRollover, false);
   }
 });
 

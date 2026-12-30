@@ -608,6 +608,7 @@ const pendingSchema = {
     to_session_id: { type: "string", minLength: 1 },
     baton_id: { type: "string", minLength: 1 },
     generation: { type: "integer", minimum: 2 },
+    binding: bindingSchema,
     artifact_sha256: schemas.handoff_prepareInput.properties.artifact_sha256,
     prepared_at: { type: "string", format: "date-time" },
   },
@@ -664,7 +665,7 @@ export function prepare(state, input, preparedAt) {
   next.pending = {
     from_session_id: input.from_session_id, to_session_id: input.to_session_id,
     baton_id: input.baton_id, generation: source.generation + 1,
-    artifact_sha256: input.artifact_sha256, prepared_at: preparedAt,
+    binding: { ...source.binding }, artifact_sha256: input.artifact_sha256, prepared_at: preparedAt,
   };
   return { state: next, response: {
     ok: true, phase: "prepared", active_session_id: input.from_session_id,
@@ -710,7 +711,8 @@ export function ack(state, input, committedAt, options = {}) {
   if (input.require_clean_worktree !== false && !source.git.is_clean) {
     return failed(state, "WORKTREE_DIRTY", "Source worktree is dirty");
   }
-  if (!sameBinding(successor.binding, input.binding) || !sameRepo(source.binding, input.binding)) {
+  if (!pending.binding || !sameBinding(source.binding, pending.binding) ||
+      !sameBinding(successor.binding, input.binding) || !sameRepo(pending.binding, input.binding)) {
     return failed(state, "FINGERPRINT_MISMATCH", "Successor binding does not match the handoff repository");
   }
   if (input.require_clean_worktree !== false && !successor.git.is_clean) return failed(state, "WORKTREE_DIRTY", "Successor worktree is dirty");

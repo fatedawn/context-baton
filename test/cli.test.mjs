@@ -218,13 +218,22 @@ test("CLI watch hook flags are dry-run safe by default, pass summary payload, an
     assert.equal(mismatch.archived, false);
     assert.match(mismatch.archiveReason, /^PID_VERIFY_FAILED:/);
 
-    // Matching PID runs archive-old hook with summary payload
+    // A restarted CLI must not launch again even when the first archive failed.
+    const restarted = JSON.parse(runCli([
+      "watch", "--status", statusPath, "--cwd", dir, "--handoff-dir", hoDir,
+      "--once", "--apply", "--json", "--on-rollover-cmd", process.execPath,
+      "--on-rollover-arg", adapterPath, "--on-rollover-arg", "rollover",
+    ]));
+    assert.equal(restarted.reason, "HANDOFF_EXISTS");
+    assert.equal(fs.readFileSync(logPath, "utf8").trim().split("\n").length, 1);
+
+    // Test a fresh launch with a matching PID in an independent directory.
     fs.rmSync(logPath, { force: true });
     const applyOut = runCli([
       "watch",
       "--status", statusPath,
       "--cwd", dir,
-      "--handoff-dir", hoDir,
+      "--handoff-dir", path.join(dir, "fresh-handoff"),
       "--once",
       "--apply",
       "--json",

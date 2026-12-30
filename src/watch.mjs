@@ -56,7 +56,7 @@ export function resolveRolloverThreshold({ model = null, driver = null, threshol
   return DEFAULT_THRESHOLD;
 }
 
-function writeFileAtomic(outPath, content) {
+function writeFileAtomic(outPath, content, exclusive) {
   const dir = path.dirname(outPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(
@@ -65,14 +65,16 @@ function writeFileAtomic(outPath, content) {
   );
   try {
     fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmpPath, outPath);
+    // Publish the complete file without replacing another watcher's launch claim.
+    if (exclusive) fs.linkSync(tmpPath, outPath);
+    else fs.renameSync(tmpPath, outPath);
+    return true;
   } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {}
+    if (exclusive && err.code === "EEXIST") return false;
     throw err;
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
   }
-  return outPath;
 }
 
 function buildHandoffMarkdown({ sessionId, title, cwd, tokens, threshold, gitSnapshot, nextSteps }) {
@@ -170,8 +172,8 @@ export function runWatchTick({
   driver = null,
   apply = false,
   history = [],
-  freeRamBytes = os.freemem(),
-  totalRamBytes = os.totalmem(),
+  freeRamBytes,
+  totalRamBytes,
   onRollover = null,
   archiveOld = null,
   requireConfirmedSuccessor = false,
@@ -197,7 +199,9 @@ export function runWatchTick({
   const src = session ?? (statusFile ? JSON.parse(fs.readFileSync(statusFile, "utf8")) : {});
   const sessionId = String(src.sessionId || src.id || "session-unknown");
   const title = String(src.title || sessionId);
-  const tokens = Number(src.tokens ?? src.tokenCount ?? src.inputTokens ?? 0);
+  const tokens = Object.hasOwn(src, "currentContextTokens")
+    ? src.currentContextTokens
+    : Number(src.tokens ?? src.tokenCount ?? src.inputTokens ?? 0);
   const effectiveCwd = String(src.cwd || cwd);
   const resolvedThreshold = resolveRolloverThreshold({
     model: model ?? src.model ?? null,
@@ -206,7 +210,10 @@ export function runWatchTick({
   });
 
   // 1. Threshold gate
-  if (!Number.isFinite(tokens) || tokens < resolvedThreshold) {
+  if (!Number.isSafeInteger(tokens) || tokens < 0) {
+    return { action: "blocked", reason: "TOKEN_COUNT_UNKNOWN", sessionId, tokens: null, threshold: resolvedThreshold, apply };
+  }
+  if (tokens < resolvedThreshold) {
     return {
       action: "none",
       reason: "BELOW_THRESHOLD",
@@ -217,54 +224,17 @@ export function runWatchTick({
     };
   }
 
-  // 2. Session FSM gate (must be IDLE or COMPLETED)
+  // 2. Reject blocked sources before reading a potentially large transcript.
   if (hostBlocksRollover(src)) {
     return { action: "blocked", reason: "SESSION_NOT_IDLE", sessionId, tokens, threshold: resolvedThreshold, apply };
   }
-  const output = !session && transcriptFile ? fs.readFileSync(transcriptFile, "utf8") : src.output ?? src.transcript;
-  const classification = classifySessionOutput(output);
-  if (!classification.safeToRollover) {
-    return {
-      action: "blocked",
-      reason: "SESSION_NOT_IDLE",
-      sessionId,
-      tokens,
-      threshold: resolvedThreshold,
-      state: classification.state,
-      fsmReason: classification.reason,
-      apply,
-    };
-  }
-
-  // 2b. Silent relay stall guard
-  const stall = detectSilentRelayStall({
-    state: classification.state,
-    lastUserMessage: lastUserMessage ?? src.lastUserMessage ?? "",
-    lastAssistantMessage: lastAssistantMessage ?? src.lastAssistantMessage ?? "",
-    completionMarkers: completionMarkers ?? src.completionMarkers ?? [],
-    idleMs: idleMs ?? src.idleMs ?? 0,
-    stallThresholdMs: stallThresholdMs ?? src.stallThresholdMs ?? 0,
-  });
-  if (stall.stalled) {
-    return {
-      action: "blocked",
-      reason: "SILENT_RELAY_STALL",
-      stallReason: stall.reason,
-      sessionId,
-      tokens,
-      threshold: resolvedThreshold,
-      state: classification.state,
-      apply,
-    };
-  }
-
-  // 3. Rotation guardrails (duplicate handoff, cooldown, low RAM)
+  // Rotation guardrails (duplicate handoff, cooldown, low RAM)
   try {
     checkRotation({
       oldSessionId: sessionId,
       history,
-      freeBytes: freeRamBytes,
-      totalBytes: onRollover ? totalRamBytes : undefined,
+      freeBytes: freeRamBytes === undefined ? os.freemem() : freeRamBytes,
+      totalBytes: onRollover ? (totalRamBytes === undefined ? os.totalmem() : totalRamBytes) : undefined,
       now,
     });
   } catch (err) {
@@ -279,7 +249,7 @@ export function runWatchTick({
     };
   }
 
-  // 3b. Duplicate-launch & account-switch grace guard
+  // Duplicate-launch & account-switch grace guard
   const activeGuard = checkActiveRelayBeforeSpawn({
     sourceSessionId: sessionId,
     activeSessions: activeSessions.length > 0 ? activeSessions : (src.activeSessions ?? []),
@@ -304,7 +274,7 @@ export function runWatchTick({
     };
   }
 
-  // 3c. Windows multiline CLI prompt truncation guard
+  // Windows multiline CLI prompt truncation guard
   const promptToCheck = handoffPrompt ?? src.handoffPrompt ?? null;
   if (promptToCheck !== null) {
     try {
@@ -342,6 +312,44 @@ export function runWatchTick({
     }
   }
 
+  // 3. Session FSM gate (must be IDLE or COMPLETED)
+  const output = !session && transcriptFile ? fs.readFileSync(transcriptFile, "utf8") : src.output ?? src.transcript;
+  const classification = classifySessionOutput(output);
+  if (!classification.safeToRollover) {
+    return {
+      action: "blocked",
+      reason: "SESSION_NOT_IDLE",
+      sessionId,
+      tokens,
+      threshold: resolvedThreshold,
+      state: classification.state,
+      fsmReason: classification.reason,
+      apply,
+    };
+  }
+
+  // 3b. Silent relay stall guard
+  const stall = detectSilentRelayStall({
+    state: classification.state,
+    lastUserMessage: lastUserMessage ?? src.lastUserMessage ?? "",
+    lastAssistantMessage: lastAssistantMessage ?? src.lastAssistantMessage ?? "",
+    completionMarkers: completionMarkers ?? src.completionMarkers ?? [],
+    idleMs: idleMs ?? src.idleMs ?? 0,
+    stallThresholdMs: stallThresholdMs ?? src.stallThresholdMs ?? 0,
+  });
+  if (stall.stalled) {
+    return {
+      action: "blocked",
+      reason: "SILENT_RELAY_STALL",
+      stallReason: stall.reason,
+      sessionId,
+      tokens,
+      threshold: resolvedThreshold,
+      state: classification.state,
+      apply,
+    };
+  }
+
   // 4. Dry-run safety gate
   if (!apply) {
     return {
@@ -370,7 +378,9 @@ export function runWatchTick({
     gitSnapshot,
     nextSteps,
   });
-  writeFileAtomic(handoffPath, markdown);
+  if (!writeFileAtomic(handoffPath, markdown, statusFile && onRollover)) {
+    return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath, apply };
+  }
 
   // 6. Build structured summary payload
   const effectiveExpectedPid = expectedPid ?? src.expectedPid ?? null;
@@ -570,7 +580,7 @@ export function runWatchTick({
 }
 
 /**
- * Poll one source until rollover, abort or the end of a single tick.
+ * Stop after any launch attempt. A hook may fail after spawning the successor.
  */
 export async function startWatcher({
   intervalMs = DEFAULT_INTERVAL_MS,
@@ -596,10 +606,10 @@ export async function startWatcher({
     }
     lastResult = res;
     if (typeof onTick === "function") onTick(res);
+    return res.action === "rolled_over" || res.action === "rollover_failed" || res.reason === "HANDOFF_EXISTS";
   };
 
-  runOne();
-  if (once || signal?.aborted || lastResult.action === "rolled_over") return lastResult;
+  if (runOne() || once || signal?.aborted) return lastResult;
 
   return new Promise((resolve) => {
     const stop = () => {
@@ -608,8 +618,7 @@ export async function startWatcher({
       resolve(lastResult);
     };
     const timer = setInterval(() => {
-      runOne();
-      if (lastResult.action === "rolled_over") stop();
+      if (runOne()) stop();
     }, safeInterval);
     signal?.addEventListener("abort", stop, { once: true });
   });
