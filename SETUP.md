@@ -8,6 +8,12 @@
 
 By default the CLI requires a clean checkout. To keep local edits, use `--allow-dirty` on init, verify, prepare and ack in the same working tree. Pause edits until ack. Only a digest of Git-visible changes is saved. Ignored files are outside the check. If the snapshot changes or an older dirty handoff lacks a digest, keep the source session, review the changes, abort the pending handoff and prepare again.
 
+## 防止重复启动 · Duplicate launches
+
+同一来源请始终使用同一交接目录。启用启动回调后，监听器不会覆盖已有的交接单。直接运行 Orca 的 `on-rollover` 时，实际启动前还会在交接目录内独占创建 `.orca-launch-<来源 ID 的 SHA-256>`。预演不会创建标记。回执丢失时先查 Orca 会话和启动记录，保留旧窗。仅在确认没有启动接替会话后，才移走对应的交接单和启动标记再重试。
+
+Use the same handoff directory for each source. Watchers with a launch callback refuse to replace a handoff. The direct Orca hook also reserves a per-source `.orca-launch-<sha256>` file before starting. Dry runs do not reserve it. Check the host for an existing successor before moving any claim aside.
+
 ## Host integration
 
 Start with one snapshot. The JavaScript adapter evaluates a supplied object and writes only when asked. It does not connect to a host or close a session. A Markdown summary and the verified state used by SessionStart are separate formats.
@@ -18,7 +24,7 @@ v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子�
 
 ### Orca
 
-v1.8.3 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源提供 orcaSessionId 时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
+v1.8.4 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
 
 ### T3 Code
 

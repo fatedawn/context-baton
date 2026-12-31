@@ -443,6 +443,40 @@ function acknowledge(root, pending, options = {}) {
   });
 }
 
+test("dirty snapshots refuse directory links above tracked paths", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const dir = path.join(root, "tree");
+  const target = path.join(root, "other");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "file"), "local");
+  git(["add", "tree/file"]);
+  fs.renameSync(dir, target);
+  fs.symlinkSync(target, dir, "junction");
+  assert.throws(() => collectRepoBinding(root, { snapshot: true }), { code: ERROR_CODES.WORKTREE_DIRTY });
+});
+
+test("a tracked file replaced by a directory binds its new contents", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const file = path.join(root, "entry");
+  fs.writeFileSync(file, "file");
+  git(["add", "entry"]);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  const snapshot = () => collectRepoBinding(root, { snapshot: true }).worktree_sha256;
+  fs.writeFileSync(path.join(file, "child"), "before");
+  const before = snapshot();
+  fs.writeFileSync(path.join(file, "child"), "after");
+  assert.notEqual(snapshot(), before);
+});
+
+test("repo binding accepts over one MiB of Git status without truncation", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const oid = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "", encoding: "utf8" }).trim();
+  const index = Array.from({ length: 6000 }, (_, i) => `100644 ${oid}\t${"a".repeat(90)}${i}\n`).join("");
+  execFileSync("git", ["update-index", "--index-info"], { cwd: root, input: index });
+  assert.equal(collectRepoBinding(root).dirtyFiles.length, 6000);
+});
+
 test("dirty handoffs bind file bytes and staged blobs until ack", (t) => {
   const { root, git } = makeTempRepo(t);
   const { owner } = initialize(root);

@@ -287,12 +287,31 @@ test("SessionStart hook surfaces staged pending handoff read-only without mutati
   assert.match(ctx, /baton_id=baton-2/);
   assert.match(ctx, /sess-1 -> sess-2/);
   assert.match(ctx, /Current session_id matches the staged successor/);
+  assert.doesNotMatch(ctx, /--allow-dirty/);
   assert.match(ctx, new RegExp(`context-baton baton ack --session sess-2 --baton baton-2 --generation 2 --prd-hash ${prep.pending.prd_hash}`));
 
   // Ownership must remain on sess-1 until explicit ackHandoff.
   const statusAfter = getTrustedStatus(root);
   assert.equal(statusAfter.owner.active_session_id, "sess-1");
   assert.equal(statusAfter.pending.baton_id, "baton-2");
+});
+
+test("SessionStart suggests a usable ack for a scoped dirty handoff", (t) => {
+  const { root } = makeTempRepo(t);
+  const options = { repoRoot: root, scope: "ui", requireCleanWorktree: false };
+  const { owner } = initTrustedState({
+    ...options, sessionId: "sess-1", prdContent: "# PRD\n", sections: baseSections(),
+  });
+  fs.writeFileSync(path.join(root, "draft"), "local edits");
+  prepareHandoff({
+    ...options, expectedGeneration: owner.generation, fromBinding: owner.binding,
+    toSessionId: "sess-2", newBatonId: "baton-2", sections: baseSections("next"),
+  });
+  const { hookOutput } = runSessionStartHook({ cwd: root, scope: "ui", payload: { session_id: "sess-2" } });
+  const ctx = hookOutput.hookSpecificOutput.additionalContext;
+  const [, command] = ctx.match(/`context-baton (baton ack [^`]+)`/);
+  execFileSync(process.execPath, [path.join(REPO_ROOT, "bin/context-baton.mjs"), ...command.split(" ")], { cwd: root });
+  assert.equal(getTrustedStatus(root, options).owner.active_session_id, "sess-2");
 });
 
 test("SessionStart hook recovers cleanly after rollback from corrupted CURRENT.md", (t) => {

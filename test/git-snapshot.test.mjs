@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectGitSnapshot } from "../src/rollover-core.mjs";
@@ -14,6 +15,22 @@ test("collectGitSnapshot returns git metadata", () => {
   assert.equal(typeof s.unstagedCount, "number");
   assert.equal(typeof s.untrackedCount, "number");
   assert.match(s.markdown, /Branch:/);
+});
+
+test("collectGitSnapshot keeps the leading index column for an unstaged edit", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "baton-git-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+  git("init");
+  writeFileSync(join(dir, "draft"), "before");
+  git("add", "draft");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "base");
+  writeFileSync(join(dir, "draft"), "after");
+
+  const s = collectGitSnapshot(dir);
+  assert.equal(s.stagedCount, 0);
+  assert.equal(s.unstagedCount, 1);
+  assert.equal(s.statusShort, " M draft");
 });
 
 test("collectGitSnapshot reports non-git directory honestly instead of Clean.", () => {

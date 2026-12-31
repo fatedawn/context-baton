@@ -38,8 +38,8 @@ function itemRole(item) {
 function itemIsActive(item) {
   if (!item || typeof item !== "object") return false;
   if (item.pending === true || item.requiresApproval === true) return true;
-  const state = String(item.status || item.state || item.activity || "").trim().toLowerCase();
-  return ACTIVE_ITEM_STATUSES.has(state);
+  return [item.status, item.state, item.activity].some(state =>
+    ACTIVE_ITEM_STATUSES.has(String(state).trim().toLowerCase()));
 }
 
 /**
@@ -90,18 +90,25 @@ function readSnapshot(input) {
   const status = raw.status ?? raw.state ?? "unknown";
   const cwd = raw.cwd || raw.worktreePath || raw.repoPath;
   const finalItem = items.at(-1);
-  const lastStatus = String(finalItem?.status ?? "").trim().toLowerCase();
   const lastType = String(finalItem?.type ?? "").trim().toLowerCase();
   const lastRole = itemRole(finalItem);
-  // An MCP page may have older history. Require proof that we have the latest run.
-  const paged = envelope.hasMore || envelope.nextCursor != null || raw.hasMore || raw.nextCursor != null;
-  const blocked = Boolean(raw.readOnly || raw.movedTo || hostBlocksRollover(raw, status) ||
-    (raw !== envelope && hostBlocksRollover(envelope)) ||
+  // Older pages are safe only if the last item is proven to be from the latest run.
+  const layers = raw === envelope ? [raw] : [raw, envelope];
+  const latestRuns = layers.map(layer => layer.latestRunId).filter(id => id != null);
+  const blocked = hostBlocksRollover(raw, status) || layers.some(layer =>
+    layer.readOnly || layer.movedTo || (layer !== raw && hostBlocksRollover(layer)) ||
+    (layer.state != null && hostBlocksRollover(layer, layer.state)) ||
+    layer.pageInfo?.hasNextPage || layer.totalCount > items.length ||
+    ((layer.hasMore || layer.nextCursor != null) &&
+      (!latestRuns.length || /^asc/i.test(layer.order ?? layer.sortOrder)))) ||
+    latestRuns.some(run => !run || run !== finalItem?.runId) ||
     items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||
     (lastType && !["assistant_message", "assistant", "agent", "message", "text"].includes(lastType)) ||
-    finalItem?.textTruncated || finalItem?.nextTextOffset != null ||
-    (lastStatus && !["completed", "done", "idle"].includes(lastStatus)) ||
-    (raw.latestRunId ? raw.latestRunId !== finalItem?.runId : paged));
+    !finalItem || hostBlocksRollover(finalItem) || [finalItem.status, finalItem.state, finalItem.activity].some(
+      value => value != null && !["completed", "done", "idle"].includes(String(value).trim().toLowerCase())
+    ) || finalItem.truncated || finalItem.textTruncated ||
+    finalItem.nextTextOffset != null || finalItem.toolCalls?.length > 0 ||
+    (Array.isArray(finalItem.content) && finalItem.content.some(part => part?.type === "tool_use"));
   const tokenCount = parseNonNegativeTokenCount(Object.hasOwn(raw, "currentContextTokens") ? raw.currentContextTokens : raw.inputTokens);
 
   const turnCount =
@@ -150,16 +157,18 @@ export function evaluateT3Rollover({
     freeRamBytes,
   });
   // Native T3 messages end with a completed agent item, without a terminal prompt.
-  const completedReply = latest?.status === "completed" && latest.type === "assistant_message" &&
+  const completedReply = String(latest?.status).toLowerCase() === "completed" && latest.type === "assistant_message" &&
     core.classification.reason === "unrecognized_tail_no_idle_prompt";
   const classification = completedReply
     ? { ...core.classification, state: "COMPLETED", reason: "t3_completed_reply", safeToRollover: true }
     : core.classification;
 
+  const rotationGuard = state?.oldSessionId && state.oldSessionId !== norm.id
+    ? { ok: false, reason: "source_session_mismatch" } : core.rotationGuard;
   let reason;
   if (!idle) {
     reason = "NOT_IDLE";
-  } else if (core.rotationGuard?.ok === false || (state?.oldSessionId && state.oldSessionId !== norm.id)) {
+  } else if (rotationGuard?.ok === false) {
     reason = "GUARD_BLOCKED";
   } else if (norm.tokenCount === null) {
     reason = "TOKEN_COUNT_UNKNOWN";
@@ -182,7 +191,7 @@ export function evaluateT3Rollover({
     safeToRollover: reason === "OVER_BUDGET",
     reason,
     classification,
-    rotationGuard: core.rotationGuard,
+    rotationGuard,
     gitSnapshot: reason === "OVER_BUDGET" && includeGitSnapshot && norm.cwd ? collectGitSnapshot(norm.cwd) : null,
   };
 }

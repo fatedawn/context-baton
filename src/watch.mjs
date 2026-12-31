@@ -12,6 +12,7 @@ import {
 } from "./rollover-core.mjs";
 import {
   assertSafeCliPrompt,
+  stripOrcaSessionPrefix,
   checkActiveRelayBeforeSpawn,
   detectSilentRelayStall,
 } from "./handoff-guard.mjs";
@@ -197,8 +198,8 @@ export function runWatchTick({
   now = Date.now(),
 } = {}) {
   const src = session ?? (statusFile ? JSON.parse(fs.readFileSync(statusFile, "utf8")) : {});
-  const orcaId = typeof src.orcaSessionId === "string" ? src.orcaSessionId.trim().replace(/^orca_session_id:/, "").trim() : "";
-  const sessionId = orcaId || String(src.sessionId || src.id || "session-unknown");
+  const orcaId = typeof src.orcaSessionId === "string" ? stripOrcaSessionPrefix(src.orcaSessionId) : "";
+  const sessionId = orcaId || stripOrcaSessionPrefix(src.sessionId || src.id) || "session-unknown";
   const title = String(src.title || sessionId);
   const tokens = Object.hasOwn(src, "currentContextTokens")
     ? src.currentContextTokens
@@ -370,8 +371,13 @@ export function runWatchTick({
   const gitSnapshot = collectGitSnapshot(effectiveCwd);
   const handoffFor = (id) => path.join(handoffDir, `handoff-${String(id).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "session"}.md`);
   const handoffPath = handoffFor(sessionId);
-  if (onRollover && src.orcaSessionId && src.sessionId && fs.existsSync(handoffFor(src.sessionId))) {
-    return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath: handoffFor(src.sessionId), apply };
+  if (onRollover) {
+    // Also honor older claims named with the provider ID or the full Orca handle.
+    for (const id of [src.sessionId, stripOrcaSessionPrefix(src.sessionId), "orca_session_id:" + sessionId]) {
+      if (id && id !== sessionId && fs.existsSync(handoffFor(id))) {
+        return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath: handoffFor(id), apply };
+      }
+    }
   }
   const markdown = buildHandoffMarkdown({
     sessionId,
@@ -382,7 +388,7 @@ export function runWatchTick({
     gitSnapshot,
     nextSteps,
   });
-  if (!writeFileAtomic(handoffPath, markdown, onRollover && (statusFile || src.orcaSessionId))) {
+  if (!writeFileAtomic(handoffPath, markdown, Boolean(onRollover))) {
     return { action: "blocked", reason: "HANDOFF_EXISTS", sessionId, tokens, threshold: resolvedThreshold, handoffPath, apply };
   }
 

@@ -202,7 +202,7 @@ function formatVerifiedContext({ baton, owner, liveRepo, pending, stateDir, scop
       ...(matchesCurrent
         ? ["- Current session_id matches the staged successor."]
         : []),
-      `- Ownership transfers only on explicit ack: \`context-baton baton ack --session ${pending.to_session_id} --baton ${pending.baton_id} --generation ${pending.generation} --prd-hash ${pending.prd_hash}${scopeSuffix}\``
+      `- Ownership transfers only on explicit ack: \`context-baton baton ack --session ${pending.to_session_id} --baton ${pending.baton_id} --generation ${pending.generation} --prd-hash ${pending.prd_hash}${scopeSuffix}${pending.worktree_sha256 ? " --allow-dirty" : ""}\``
     );
   }
 

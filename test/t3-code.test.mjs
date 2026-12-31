@@ -218,3 +218,22 @@ test("buildT3HandoffMarkdown and writeT3Handoff redact secrets and emit 6 sectio
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("T3 checks both layers of activity, errors, tool calls and pagination", () => {
+  const thread = { threadId: "guard", status: "idle", currentContextTokens: 300000 };
+  const latest = { type: "assistant_message", status: "completed", runId: "r", text: "Tests passed." };
+  const evaluate = (item, meta, page, state) => evaluateT3Rollover({
+    thread: { thread: { ...thread, ...meta }, items: [{ ...latest, ...item }], ...page }, state,
+  });
+  for (const item of [{ state: "failed" }, { activity: "running" }, { isError: true }, { ok: false },
+    { error: "failed" }, { truncated: true }, { toolCalls: [{}] }, { content: [{ type: "tool_use" }] }]) {
+    assert.equal(evaluate(item).reason, "NOT_IDLE", JSON.stringify(item));
+  }
+  for (const page of [{ state: "running" }, { latestRunId: "old" }, { pageInfo: { hasNextPage: true } },
+    { totalCount: 2 }, { hasMore: true, order: "asc", latestRunId: "r" }]) {
+    assert.equal(evaluate({}, {}, page).reason, "NOT_IDLE");
+    assert.equal(evaluate({}, page).reason, "NOT_IDLE");
+  }
+  assert.equal(evaluate({ status: "COMPLETED" }).safeToRollover, true);
+  assert.equal(evaluate({}, {}, {}, { oldSessionId: "other" }).rotationGuard.ok, false);
+});

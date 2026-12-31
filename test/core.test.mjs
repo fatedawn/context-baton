@@ -212,3 +212,17 @@ test("inherited session names are not treated as registered successors", () => {
   assert.equal(response.response.code, "SESSION_NOT_FOUND");
   assert.equal(state.active_session_id, "old");
 });
+
+test("ack rejects self-transfer, a newer successor or an active tombstone", () => {
+  const state = staged();
+  state.pending.to_session_id = "old";
+  const self = { ...acknowledgement(), to_session_id: "old", binding: binding("old") };
+  assert.equal(ack(state, self, time).response.code, "INVALID_ARGUMENT");
+  for (const change of [{ generation: 3 }, { superseded_by: { session_id: "old", baton_id: "b", generation: 2 } }]) {
+    const current = staged();
+    Object.assign(current.sessions.new, change);
+    const result = ack(current, acknowledgement(), time);
+    assert.equal(result.response.ok, false);
+    assert.equal(result.state, current);
+  }
+});

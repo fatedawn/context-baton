@@ -6,6 +6,7 @@
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
+| [v1.8.4](https://github.com/fatedawn/context-baton/releases/tag/v1.8.4) | 工作树校验与重复启动保护 | 支持更大的改动列表，防止接力时误读目录链接。Orca 核对启动记录，T3 拦截未完成回复。 |
 | [v1.8.3](https://github.com/fatedawn/context-baton/releases/tag/v1.8.3) | 保留未提交改动 | 允许在同一工作树内接力，确认前复核文件内容、暂存区与未跟踪文件。 |
 | [v1.8.2](https://github.com/fatedawn/context-baton/releases/tag/v1.8.2) | Orca 按原会话接力 | 按 ID 核实来源、工作树和窗口类型，传递原模型和思考级别，拦截缺失或冲突的设置。 |
 | [v1.8.1](https://github.com/fatedawn/context-baton/releases/tag/v1.8.1) | 防止重复启动和跨分支交接 | 旧交接单阻止 CLI 再次启动同一来源。确认时比对准备阶段的仓库与分支。T3 拒绝不完整的末条回复，低于阈值跳过正文和 Git。 |
@@ -25,6 +26,14 @@
 | [v1.0.2](https://github.com/fatedawn/context-baton/releases/tag/v1.0.2) | 增加自动监听 | 达到阈值后检查空闲状态、重复交接和内存，再生成六段交接。默认只演练，归档前核对接替结果和进程身份。 |
 | [v0.2.0](https://github.com/fatedawn/context-baton/releases/tag/v0.2.0) | 提供命令行 | 加入 `demo`、`snapshot`、`check`、`redact` 和 `bench`。可在本地演示、检查会话和生成 Git 快照。 |
 | [v0.1.0](https://github.com/fatedawn/context-baton/releases/tag/v0.1.0) | 建立基础库 | 识别会话状态，执行内存、冷却和进程身份检查，采集 Git 状态并脱敏。提供首版 T3 快照适配器。 |
+
+## [1.8.4] - 2026-12-31
+
+- 工作树校验拒绝穿过目录符号链接或 Windows 联接点。跟踪文件替换为目录时，校验其中 Git 可见的改动。Git 状态输出上限增至 16 MiB，超限时停止。修正首行未暂存改动计数。
+- SessionStart 为带摘要的交接显示正确的确认选项。默认仍要求干净的工作树。内存状态接口拦截自我接管、代数倒退和不一致的会话状态。
+- 同一交接目录内，带启动回调的监听器和直接调用的 Orca 钩子分别防止重复启动。旧的成功记录优先于过时的待启动记录，历史损坏时停止。
+- T3 复核宿主和消息中的错误、工具调用、分页和会话标识。保留原 README、Demo 和图表。
+- Dirty handoffs reject linked parent directories and check file-to-directory replacements. Orca launch guards and T3 reply checks now cover additional retry and incomplete-state cases.
 
 ## [1.8.3] - 2026-12-31
 

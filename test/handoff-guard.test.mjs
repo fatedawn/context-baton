@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   checkRotation,
+  readRotationHistory,
   safeReleaseIds,
   takeoverPolicy,
   validateHandoffPromptArg,
@@ -25,6 +29,33 @@ test("avoid low-memory rotation, leave old session intact", () =>
   assert.throws(() => checkRotation({ oldSessionId: "old", history: [], freeBytes: 2 * GiB, now }), /memory/));
 test("known idle and enough memory passes", () =>
   assert.doesNotThrow(() => checkRotation({ oldSessionId: "another", history: [row()], freeBytes: 8 * GiB, now })));
+
+test("retrying a stale pending launch cannot hide an existing successor", () => {
+  const pending = row({ status: "pending", newSessionId: null, ts: new Date(now - 3600000).toISOString() });
+  const check = (history, forceRetryPending = false) =>
+    checkRotation({ oldSessionId: "old", history, freeBytes: 8 * GiB, now, forceRetryPending });
+  assert.doesNotThrow(() => check([pending]));
+  assert.throws(() => check([row(), pending]), /already handed off/);
+  assert.throws(() => check([row(), pending], true), /already handed off/);
+  for (const ts of [undefined, "broken"]) {
+    assert.throws(() => check([{ ...pending, ts }]), /inspect before retrying/);
+  }
+});
+
+test("a truncated rotation history blocks instead of dropping a possible launch", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rotation-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(readRotationHistory(root), []);
+  const file = path.join(root, "history.jsonl");
+  fs.writeFileSync(file, JSON.stringify(row()) + "\n");
+  assert.deepEqual(readRotationHistory(root), [row()]);
+  const legacy = { ts: new Date(now).toISOString(), oldSessionId: null, runId: null, status: "pending", newSessionId: null };
+  fs.appendFileSync(file, JSON.stringify(legacy) + "\n");
+  assert.throws(() => checkRotation({ oldSessionId: "other", history: readRotationHistory(root),
+    freeBytes: 8 * GiB, now }), /cooldown/);
+  fs.appendFileSync(file, '{"oldSessionId":');
+  assert.throws(() => readRotationHistory(root), /Invalid rotation history/);
+});
 
 const base = {
   dispatchId: "ctx_a",
@@ -175,4 +206,13 @@ test("detectSilentRelayStall flags empty resume replies, missing markers, and wo
     }),
     { stalled: false, reason: "ok" }
   );
+});
+
+test("active Orca relay identifiers and in-progress host states block duplicate launches", () => {
+  for (const active of [{ orcaSessionId: "source", mainAgentState: "working" },
+    { sessionId: "source", state: "idle", status: "in_progress" }]) {
+    const guard = checkActiveRelayBeforeSpawn({ sourceSessionId: "source", activeSessions: [active] });
+    assert.equal(guard.allowed, false);
+    assert.deepEqual(guard.existingSessionIds, ["source"]);
+  }
 });

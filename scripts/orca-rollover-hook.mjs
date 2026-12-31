@@ -23,9 +23,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { safeReleaseIds, memoryStatus } from "../src/handoff-guard.mjs";
+import { safeReleaseIds, memoryStatus, stripOrcaSessionPrefix } from "../src/handoff-guard.mjs";
 
 export const DEFAULT_ORCA_EXE =
   process.env.ORCA_EXE_DEFAULT ||
@@ -118,11 +119,7 @@ export function getProtectedIds() {
   return ids;
 }
 
-export function stripOrcaSessionPrefix(rawId) {
-  const s = String(rawId || "").trim();
-  if (!s) return "";
-  return s.startsWith("orca_session_id:") ? s.slice("orca_session_id:".length).trim() : s;
-}
+export { stripOrcaSessionPrefix };
 
 export function normalizePath(p) {
   const raw = String(p || "").trim();
@@ -1357,6 +1354,7 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
   if (!places.length) return refuse("SOURCE_SESSION_NOT_FOUND");
   if (places.length !== 1) return refuse("AMBIGUOUS_SOURCE_SESSION");
   const [matchedAgent] = places;
+  if (isRetiredSessionTitle(matchedAgent.title)) return refuse("SOURCE_RETIRED");
   if (stripOrcaSessionPrefix(matchedAgent?.orcaSessionId) !== sessionId) return refuse("SOURCE_SESSION_MISMATCH");
   if ((matchedAgent.hostId && matchedAgent.hostId !== "local") || matchedAgent.outcome === "failure" ||
       !isSettledAgentState(matchedAgent.state) ||
@@ -1447,6 +1445,16 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     };
   }
 
+  // Direct hook calls bypass watch. Claim once per source in this handoff
+  // directory, even if Orca starts a session and then loses the receipt.
+  try {
+    if (memoryStatus(os.freemem(), os.totalmem()).paused) return refuse("ROTATION_GUARD_BLOCKED");
+    const key = createHash("sha256").update(sessionId).digest("hex");
+    fs.writeFileSync(path.join(path.dirname(resolvedHandoffPath), ".orca-launch-" + key),
+      new Date().toISOString(), { flag: "wx", mode: 0o600 });
+  } catch (err) {
+    return refuse(err.code === "EEXIST" ? "DUPLICATE_ROLLOVER_CLAIM" : "ROTATION_GUARD_BLOCKED");
+  }
   let result;
   try {
     result = runOrcaJson(flags.orcaExe, args);

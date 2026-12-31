@@ -215,9 +215,11 @@ test("resource scans only observe, and retry requires matching ownership, no wai
   }
 });
 
+// Match the CLI watch fixtures without depending on memory pressure on this host.
+const mockMemory = ["--import", "data:text/javascript,import os from 'node:os'%3B os.freemem=()=>8*1024**3%3B os.totalmem=()=>16*1024**3"];
 function runHook(args, envExtra = {}) {
   try {
-    const stdout = execFileSync(process.execPath, [HOOK_SCRIPT, ...args], {
+    const stdout = execFileSync(process.execPath, [...(args[0] === "on-rollover" ? mockMemory : []), HOOK_SCRIPT, ...args], {
       encoding: "utf8",
       env: { ...process.env, ...envExtra },
       stdio: ["ignore", "pipe", "pipe"],
@@ -801,8 +803,8 @@ function rolloverFixture(t) {
 }
 
 test("Orca rollover launches from the exact source with its model, effort and surface", (t) => {
-  const { mock, source, run } = rolloverFixture(t);
   for (const kind of ["chat", "terminal"]) {
+    const { mock, source, run } = rolloverFixture(t);
     const terminal = kind === "terminal";
     const { payload } = terminal
       ? run({ model: "provider/model-id", effort: undefined, reasoningEffort: "xhigh" }, {
@@ -824,8 +826,8 @@ test("Orca rollover launches from the exact source with its model, effort and su
 });
 
 test("Orca preserves explicit levels in model IDs without adding a conflicting effort argument", (t) => {
-  const { mock, source, run } = rolloverFixture(t);
   for (const [agent, model] of [["antigravity", "example-xhigh"], ["opencode", "vendor/model#level"]]) {
+    const { mock, source, run } = rolloverFixture(t);
     const state = { agents: [{ ...source, agent }] };
     const { payload } = run({ model, effort: undefined }, state);
     assert.equal(payload.handoffConfirmed, true);
@@ -869,7 +871,6 @@ test("Orca rollover never guesses a source or launches with missing or conflicti
 });
 
 test("Orca rollover refuses a changed surface, reused session or rejected preferences without retrying defaults", (t) => {
-  const { mock, run } = rolloverFixture(t);
   for (const state of [
     { launchResponse: { ok: true, result: { outcome: { kind: "terminal", handle: "other" } } } },
     { launchResponse: { ok: true, result: { outcome: { kind: "chat", sessionId: "original" } } } },
@@ -880,6 +881,7 @@ test("Orca rollover refuses a changed surface, reused session or rejected prefer
     })),
     { launchError: "invalid_argument", launchExitCode: 1 },
   ]) {
+    const { mock, run } = rolloverFixture(t);
     const { exitCode, payload } = run({}, state);
     assert.equal(exitCode, 1);
     assert.equal(payload.handoffConfirmed, false);
@@ -950,7 +952,7 @@ test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by defau
     // 2) Fail-closed in watch.mjs when `requireConfirmedSuccessor: true` and hook omits `supersededBy`
     let archiveCalledOnUnconfirmed = false;
     const unconfirmedTick = runWatchTick({
-      session: { sessionId: "e2e-old-1", tokens: 210000, output: IDLE_OUTPUT },
+      session: { sessionId: "e2e-unconfirmed", tokens: 210000, output: IDLE_OUTPUT },
       cwd: dir,
       handoffDir: path.join(dir, ".handoff"),
       apply: true,
@@ -988,7 +990,7 @@ test("watch + orca-archive-adapter.example.mjs end-to-end: dry-run safe by defau
       freeRamBytes: 8 * GiB,
       expectedPid: pid,
       currentPid: pid,
-      onRollover: [process.execPath, ADAPTER_SCRIPT, "--apply", "--orca-exe", mock.cliPath, "--cwd", dir],
+      onRollover: [process.execPath, ...mockMemory, ADAPTER_SCRIPT, "--apply", "--orca-exe", mock.cliPath, "--cwd", dir],
       archiveOld: [process.execPath, ADAPTER_SCRIPT, "--apply", "--orca-exe", mock.cliPath],
     });
     assert.equal(liveAdapterTick.action, "rolled_over");
@@ -1191,4 +1193,13 @@ test("regression: broken/missing handoff link, 670ms startup burst duplicate lau
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("direct Orca hook refuses retired sources and duplicate launches after an uncertain receipt", (t) => {
+  const { mock, source, run } = rolloverFixture(t);
+  assert.equal(run({}, { agents: [{ ...source, title: "[DONE] prior" }] }).payload.error, "SOURCE_RETIRED");
+  assert.equal(run({}, {}, { CONTEXT_BATON_MEMORY_LIMIT_PCT: "40" }).payload.error, "ROTATION_GUARD_BLOCKED");
+  assert.equal(run({}, { launchError: "interrupted", launchExitCode: 1 }).payload.error, "ORCA_LAUNCH_FAILED");
+  assert.equal(run().payload.error, "DUPLICATE_ROLLOVER_CLAIM");
+  assert.ok(mock.readCalls().every(args => args[1] !== "launch"));
 });

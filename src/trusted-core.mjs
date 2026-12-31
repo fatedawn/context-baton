@@ -503,13 +503,25 @@ function hashWorktreeEntry(hash, buf, root, record, name) {
     if (record.startsWith("u ") || /^1 .. S/.test(record) || name.endsWith("/")) {
       throw new Error();
     }
-    const file = path.resolve(root, name);
-    if (path.relative(root, file).split(path.sep)[0] === "..") throw new Error();
+    // lstat and O_NOFOLLOW only protect the final component. A deleted
+    // tracked path may now lie below a directory link or Windows junction.
+    const parts = name.split("/");
+    if (parts.some(part => !part || part === "." || part === ".." || path.basename(part) !== part)) throw new Error();
+    let file = root;
+    let stat;
+    for (const [i, part] of parts.entries()) {
+      file = path.join(file, part);
+      stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) break;
+      if (i < parts.length - 1 && !stat.isDirectory()) throw new Error();
+    }
     hash.update(record).update("\0");
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) {
       if (!/^1 (D.|.D)/.test(record)) throw new Error();
       hash.update("deleted\0");
+    } else if (stat.isDirectory() && /^1 (D.|.D)/.test(record)) {
+      // Git reports the replacement directory's visible children separately.
+      hash.update("directory\0");
     } else if (stat.isSymbolicLink()) {
       hash.update("link\0").update(fs.readlinkSync(file, { encoding: "buffer" })).update("\0");
     } else if (stat.isFile()) {
@@ -541,6 +553,8 @@ export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton
       const stdout = execFileSync("git", args, {
         cwd: targetCwd,
         encoding: raw ? "buffer" : "utf8",
+        // -uall lists every untracked path. Never accept partial status.
+        maxBuffer: raw ? 16 * 1024 * 1024 : 1024 * 1024,
         timeout: 15000,
         stdio: ["ignore", "pipe", "pipe"],
       });

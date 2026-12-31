@@ -31,6 +31,12 @@ export function memoryStatus(freeBytes, totalBytes, limit = Number(process.env.C
   return { freeBytes, totalBytes, usedPct: Math.round(used * 10) / 10, limit, paused: used >= limit || freeBytes < 3 * GiB };
 }
 
+export function stripOrcaSessionPrefix(rawId) {
+  const s = String(rawId || "").trim();
+  if (!s) return "";
+  return s.startsWith("orca_session_id:") ? s.slice("orca_session_id:".length).trim() : s;
+}
+
 export function checkRotation({
   oldSessionId,
   history = [],
@@ -41,26 +47,19 @@ export function checkRotation({
   pendingTtlMs = DEFAULT_PENDING_TTL_MS,
 } = {}) {
   const safeHistory = Array.isArray(history) ? history : [];
-  const srcId = typeof oldSessionId === "string" ? oldSessionId.trim() : "";
-  const previous =
-    srcId.length > 0
-      ? [...safeHistory].reverse().find((h) => h && h.oldSessionId === srcId)
-      : null;
-
-  if (previous?.newSessionId) {
-    throw new Error(
-      "This source was already handed off; open successor " +
-        previous.newSessionId +
-        ". No agent started."
-    );
+  const srcId = typeof oldSessionId === "string" ? stripOrcaSessionPrefix(oldSessionId) : "";
+  let previous;
+  for (const row of safeHistory) {
+    if (!srcId || stripOrcaSessionPrefix(row?.oldSessionId) !== srcId) continue;
+    if (row.newSessionId) {
+      throw new Error(`This source was already handed off; open successor ${row.newSessionId}. No agent started.`);
+    }
+    previous = row;
   }
   if (previous) {
-    const prevTs = Date.parse(previous.ts);
-    const prevAgeMs = Number.isFinite(prevTs) ? now - prevTs : Infinity;
-    const isPending = previous.status === "pending" && !previous.newSessionId;
-    if (isPending && (forceRetryPending || prevAgeMs > pendingTtlMs)) {
-      // Recoverable stale/forced pending record; proceed.
-    } else {
+    const prevAgeMs = now - Date.parse(previous.ts);
+    const expired = Number.isFinite(prevAgeMs) && prevAgeMs > pendingTtlMs;
+    if (previous.status !== "pending" || !(forceRetryPending || expired)) {
       const ageLabel = Number.isFinite(prevAgeMs) ? ` (${Math.round(prevAgeMs / 1000)}s ago)` : "";
       throw new Error(
         `Prior launch from this source is uncertain/pending${ageLabel}; inspect before retrying or pass --force-retry-pending (auto-expires after ${Math.round(pendingTtlMs / 60000)} min). No agent started.`
@@ -79,7 +78,7 @@ export function checkRotation({
   if (
     safeHistory.some((h) => {
       if (!h) return false;
-      if (forceRetryPending && h.status === "pending" && !h.newSessionId && srcId && h.oldSessionId === srcId) {
+      if (forceRetryPending && h.status === "pending" && !h.newSessionId && srcId && stripOrcaSessionPrefix(h.oldSessionId) === srcId) {
         return false;
       }
       const tsMs = Date.parse(h.ts);
@@ -98,14 +97,17 @@ export function readRotationHistory(root) {
       .readFileSync(path.join(root, "history.jsonl"), "utf8")
       .split(/\r?\n/)
       .filter(Boolean)
-      .map((line) => {
+      .map((line, index) => {
         try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
+          const row = JSON.parse(line);
+          if (typeof row?.oldSessionId === "string" && stripOrcaSessionPrefix(row.oldSessionId)) return row;
+          // Earlier manual launches without a source still count for cooldown.
+          if (row?.oldSessionId === null && Object.hasOwn(row, "runId") && Number.isFinite(Date.parse(row.ts)) &&
+              ((row.status === "pending" && row.newSessionId === null) ||
+               (typeof row.newSessionId === "string" && row.newSessionId && row.handoffFile))) return row;
+        } catch { /* Do not include potentially sensitive history in the error. */ }
+        throw new Error(`Invalid rotation history record ${index + 1}. No agent started.`);
+      });
   } catch (e) {
     if (e.code === "ENOENT") return [];
     throw e;
@@ -492,19 +494,17 @@ export function checkActiveRelayBeforeSpawn({
     }
   }
 
-  const srcId = typeof sourceSessionId === "string" ? sourceSessionId.trim() : "";
-  const activeStates = new Set(["working", "running", "queued", "pending", "spawning"]);
+  const srcId = typeof sourceSessionId === "string" ? stripOrcaSessionPrefix(sourceSessionId) : "";
+  const activeStates = new Set(["working", "running", "queued", "pending", "spawning", "in_progress", "in-progress", "starting", "streaming"]);
   const matches = [];
   for (const s of Array.isArray(activeSessions) ? activeSessions : []) {
     if (!s || typeof s !== "object") continue;
-    const state = String(s.state || s.status || "").trim().toLowerCase();
-    const isActive = activeStates.has(state);
-    const sameSource =
-      srcId.length > 0 &&
-      (s.sourceSessionId === srcId || s.parentSessionId === srcId || s.id === srcId);
+    const isActive = [s.state, s.status, s.mainAgentState].some(value => activeStates.has(String(value).trim().toLowerCase()));
+    const sameSource = srcId && [s.sourceSessionId, s.parentSessionId, s.id, s.sessionId, s.orcaSessionId]
+      .some(id => stripOrcaSessionPrefix(id) === srcId);
     const autoRespawn = String(s.respawnReason || "").trim().toLowerCase() === "usage-limit";
     if (isActive && (sameSource || autoRespawn)) {
-      matches.push(String(s.id || s.sessionId || "unknown"));
+      matches.push(String(s.orcaSessionId || s.id || s.sessionId || "unknown"));
     }
   }
   if (matches.length > 0) {

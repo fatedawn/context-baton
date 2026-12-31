@@ -201,6 +201,7 @@ test("watch never archives when successor reports failure, skip, or dry-run", ()
   const dir = mkTmpDir("cb-watch-");
   try {
     const pid = { pid: 4242, name: "node.exe", createdAtMs: 1700000000000, cmdLine: "node worker.js" };
+    let attempt = 0;
     for (const response of [
       { ok: false, supersededBy: "not-started" },
       { ok: true, dryRun: true },
@@ -216,7 +217,7 @@ test("watch never archives when successor reports failure, skip, or dry-run", ()
     ]) {
       let archived = false;
       const res = runWatchTick({
-        session: { sessionId: "unconfirmed", tokens: 92400, output: IDLE_OUTPUT },
+        session: { sessionId: "unconfirmed-" + attempt++, tokens: 92400, output: IDLE_OUTPUT },
         cwd: dir,
         handoffDir: path.join(dir, ".handoff"),
         threshold: 90000,
@@ -608,4 +609,21 @@ test("watch prevents repeat Orca launches after an uncertain result and limits h
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("in-memory launch claims without a separate Orca ID survive a restart", (t) => {
+  const dir = mkTmpDir("cb-once-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  const opts = {
+    session: { sessionId: "old", tokens: 210000, output: IDLE_OUTPUT },
+    cwd: dir, apply: true, freeRamBytes: 8 * GiB, totalRamBytes: 16 * GiB,
+    onRollover: () => { attempts++; return { ok: false }; },
+  };
+  assert.equal(runWatchTick(opts).action, "rollover_failed");
+  opts.session.sessionId = "orca_session_id:old";
+  assert.equal(runWatchTick(opts).reason, "HANDOFF_EXISTS");
+  opts.session.orcaSessionId = "old";
+  assert.equal(runWatchTick(opts).reason, "HANDOFF_EXISTS");
+  assert.equal(attempts, 1);
 });

@@ -75,7 +75,7 @@ export function collectGitSnapshot(cwd = process.cwd()) {
         timeout: 5000,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      return { ok: true, stdout: stdout.trim(), error: null };
+      return { ok: true, stdout: stdout.replace(/\r?\n$/, ""), error: null };
     } catch (err) {
       return {
         ok: false,

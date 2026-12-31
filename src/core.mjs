@@ -628,10 +628,12 @@ function checkedState(state) {
   if (!Object.hasOwn(state.sessions, state.active_session_id) ||
       state.sessions[state.active_session_id].lifecycle !== "active") return "state has no active owner";
   for (const [id, session] of Object.entries(state.sessions)) {
+    if (session.lifecycle === "active" && session.superseded_by) return "active session has a supersession record";
     if (id !== session.session_id || session.binding.session_id !== id ||
         session.git.is_clean !== (session.git.dirty_count === 0)) return "state session identity or git status is inconsistent";
   }
   if (state.pending && (state.pending.from_session_id !== state.active_session_id ||
+      state.pending.to_session_id === state.pending.from_session_id ||
       state.pending.generation !== state.sessions[state.active_session_id].generation + 1)) {
     return "state pending handoff is inconsistent with active owner";
   }
@@ -702,6 +704,7 @@ export function ack(state, input, committedAt, options = {}) {
   const successor = Object.hasOwn(state.sessions, input.to_session_id) ? state.sessions[input.to_session_id] : null;
   if (!successor) return failed(state, "SESSION_NOT_FOUND", "Successor session not found");
   if (successor.lifecycle === "superseded") return failed(state, "SESSION_SUPERSEDED", "Successor is superseded");
+  if (successor.generation > pending.generation) return failed(state, "GENERATION_CONFLICT", "Successor generation is newer than the handoff");
   const source = state.sessions[pending.from_session_id];
   // Recheck both sides at commit time. The source may have resumed or dirtied its
   // worktree after prepare, and an errored successor must never become owner.
