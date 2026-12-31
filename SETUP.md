@@ -24,7 +24,9 @@ v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子�
 
 ### Orca
 
-v1.8.5 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
+升级到 v1.8.6 前等待当前换窗完成，避免新旧监听器并行。新锁目录保护仍在运行的进程。Orca 钩子在 `~/.orca/handoffs/` 按来源会话记录启动请求。若回执丢失，先在 Orca 核对接收方并保留旧窗，不要删除记录后重试。
+
+Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
 
 ### T3 Code
 
@@ -130,6 +132,8 @@ Short tasks `<60K` tokens, tight cache-warm editing loops, or `UNKNOWN`/`WAITING
 On Orca 1.4.323, enable **Settings → Orchestration → Auto-close finished workers** for native two-minute cleanup. A worker can be kept open by policy or by the user. Closing the desktop window can leave terminals running.
 
 Run `context-baton resources --watch --html resources.html --json` for a local scan every five minutes. Refresh the HTML file to see the latest successful snapshot. JSON lines include run and dispatch IDs for follow-up. Use `--run <id>` to select one run. Without it, Orca lists the bound run or all local runs outside a bound terminal. Each scan pages through the inventory and checks up to ten unresolved records within a time budget. A failed scan leaves the previous dashboard in place. Use `ORCA_EXE` for a nonstandard CLI location.
+
+Orca can keep a finished terminal connected. Match a live process to the current terminal owner before counting it as overdue. A reused terminal can still carry the previous dispatch ID in its command line. A retained terminal or a resumed conversation needs no automatic release.
 
 Only after checking that a completed worker is still idle and no one wants to keep it open, use `context-baton resources --run <run-id> --release <dispatch-id> --apply`. This one-shot command requires a local, owned worker with a deadline at least 60 seconds in the past. It checks the current owner, wait state and receipt. Orca treats an explicit release as an override, so avoid concurrent Keep open or reassignment during this command. A release can succeed with no readable archive. Save any needed output first. Pending and unknown states are reported for inspection and cannot trigger this retry.
 

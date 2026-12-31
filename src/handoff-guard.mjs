@@ -17,8 +17,8 @@ export function isProcessAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM means the process exists but is owned by another user/elevated context
-    return err?.code === "EPERM";
+    // Only ESRCH proves absence. Access failures must keep the owner protected.
+    return err?.code !== "ESRCH";
   }
 }
 
@@ -114,143 +114,79 @@ export function readRotationHistory(root) {
   }
 }
 
-function inspectLock(lockPath, maxAgeMs) {
-  const stat = fs.statSync(lockPath);
-  let raw = "";
-  try {
-    raw = fs.readFileSync(lockPath, "utf8");
-  } catch (err) {
-    if (err?.code === "ENOENT") return { vanish: true };
-    throw err;
-  }
-
-  let shouldReclaim = false;
-  let reason = "";
-  try {
-    const meta = JSON.parse(raw);
-    const pid = Number(meta?.pid);
-    const sinceMs = Date.parse(meta?.since);
-    const ageMs = Number.isFinite(sinceMs) ? Date.now() - sinceMs : Date.now() - stat.mtimeMs;
-    if (!Number.isInteger(pid) || pid <= 0 || !isProcessAlive(pid)) {
-      shouldReclaim = true;
-      reason = `stale lock owner PID ${pid || "unknown"} is not alive`;
-    } else if (ageMs > maxAgeMs) {
-      shouldReclaim = true;
-      reason = `lock exceeded max age (${Math.round(ageMs / 1000)}s > ${Math.round(maxAgeMs / 1000)}s)`;
+// Publish a nonempty directory atomically. A reclaimer only removes the
+// dead owner's unique entry. rmdir cannot remove a new owner's nonempty lock.
+function clearAbandonedLock(lock, maxAgeMs) {
+  const stat = fs.lstatSync(lock);
+  if (stat.isDirectory()) {
+    const entries = fs.readdirSync(lock);
+    if (entries.length) {
+      const match = /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
+      if (entries.length !== 1 || !match || isProcessAlive(Number(match[1]))) return false;
+      fs.unlinkSync(path.join(lock, entries[0]));
     }
-  } catch {
-    if (Date.now() - stat.mtimeMs > maxAgeMs) {
-      shouldReclaim = true;
-      reason = "unreadable lock exceeded max age";
-    }
+    fs.rmdirSync(lock);
+    return true;
   }
-
-  return {
-    vanish: false,
-    shouldReclaim,
-    reason,
-    ino: stat.ino,
-    mtimeMs: stat.mtimeMs,
-    raw,
-  };
+  // Migrate a pre-1.8.6 file. Its unlink cannot remove a new directory.
+  if (!stat.isFile()) return false;
+  const raw = fs.readFileSync(lock, "utf8");
+  let pid;
+  try { pid = JSON.parse(raw)?.pid; } catch { /* Interrupted legacy write. */ }
+  if (Number.isSafeInteger(pid) && pid > 0 ? isProcessAlive(pid) : Date.now() - stat.mtimeMs <= maxAgeMs) return false;
+  if (fs.lstatSync(lock).ino !== stat.ino || fs.readFileSync(lock, "utf8") !== raw) return false;
+  fs.unlinkSync(lock);
+  return true;
 }
 
-export function withRotationLock(root, fn, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, maxRetries = 2 } = {}) {
+export function acquireRotationLock(root, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, maxRetries = 2 } = {}) {
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, "rotate-inflight.lock");
-  const token = crypto.randomUUID();
-  const acquire = () => fs.openSync(lock, "wx", 0o600);
-
-  let fd;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      fd = acquire();
-      break;
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
-      let snap;
-      try {
-        snap = inspectLock(lock, maxAgeMs);
-      } catch (statErr) {
-        if (statErr?.code === "ENOENT") continue;
-        throw statErr;
-      }
-      if (snap.vanish) continue;
-      if (!snap.shouldReclaim) {
-        throw new Error(
-          "Another Orca rotation is in progress or was interrupted; keep the old window and inspect the existing lock. No agent started."
-        );
-      }
-
-      // Guard stale-lock reclamation with a short-lived reclaim lock + inode/mtime/content re-check
-      // to prevent deleting a lock freshly acquired by another racing process.
-      const reclaimGuard = path.join(root, "rotate-inflight.reclaim.lock");
-      let rfd;
-      try {
-        rfd = fs.openSync(reclaimGuard, "wx", 0o600);
-      } catch (reclaimErr) {
-        if (reclaimErr?.code === "EEXIST") {
-          if (attempt < maxRetries) continue;
-          throw new Error(
-            "Another Orca rotation is reclaiming the lock; keep the old window and retry shortly. No agent started."
-          );
-        }
-        throw reclaimErr;
-      }
-
-      try {
-        const confirm = inspectLock(lock, maxAgeMs);
-        if (!confirm.vanish) {
-          const sameFile =
-            confirm.ino === snap.ino &&
-            confirm.mtimeMs === snap.mtimeMs &&
-            confirm.raw === snap.raw;
-          if (!sameFile) {
-            if (attempt < maxRetries) continue;
-            throw new Error(
-              "Another Orca rotation updated the lock during reclamation; no agent started."
-            );
-          }
-          console.error(`[context-baton] Reclaiming stale rotation lock (${snap.reason}).`);
-          try {
-            fs.unlinkSync(lock);
-          } catch (unlinkErr) {
-            if (unlinkErr?.code !== "ENOENT") throw unlinkErr;
-          }
-        }
-      } finally {
-        try { fs.closeSync(rfd); } catch {}
-        try { fs.unlinkSync(reclaimGuard); } catch {}
-      }
-    }
-  }
-
-  if (fd === undefined) {
-    throw new Error(
-      "Could not acquire rotation lock after retries; keep the old window and inspect existing lock files. No agent started."
-    );
-  }
-
+  const owner = process.pid + "-" + crypto.randomUUID();
+  const stage = lock + "." + owner;
+  fs.mkdirSync(stage, { mode: 0o700 });
+  let acquired = false;
   try {
-    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, since: new Date().toISOString(), token }));
-    return fn();
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
-    try {
-      // Only remove the lock if we still own it (token match).
-      const currentRaw = fs.readFileSync(lock, "utf8");
-      const current = JSON.parse(currentRaw);
-      if (current?.token === token) {
-        fs.unlinkSync(lock);
-      }
-    } catch (err) {
-      if (err?.code !== "ENOENT") {
-        console.error(`[context-baton] Warning: failed to remove lock file: ${err.message}`);
+    fs.writeFileSync(path.join(stage, owner), "", { flag: "wx", mode: 0o600 });
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        // Windows can replace a legacy regular file with a directory.
+        if (fs.lstatSync(lock, { throwIfNoEntry: false }) && !clearAbandonedLock(lock, maxAgeMs)) break;
+        fs.renameSync(stage, lock);
+        acquired = true;
+        return () => {
+          if (!acquired || !fs.existsSync(path.join(lock, owner))) return;
+          fs.renameSync(lock, stage);
+          acquired = false;
+          fs.unlinkSync(path.join(stage, owner));
+          fs.rmdirSync(stage);
+        };
+      } catch (err) {
+        if (!["ENOENT", "EEXIST", "ENOTEMPTY", "EPERM", "ENOTDIR", "EACCES"].includes(err.code)) throw err;
       }
     }
+    throw Object.assign(new Error("Another rotation is in progress. No agent started."), { code: "ROTATION_BUSY" });
+  } finally {
+    if (!acquired) {
+      fs.rmSync(path.join(stage, owner), { force: true });
+      fs.rmdirSync(stage);
+    }
   }
+}
+
+export function withRotationLock(root, fn, options) {
+  const release = acquireRotationLock(root, options);
+  try { return fn(); } finally { release(); }
+}
+
+// A crash after submitting a launch is ambiguous. This claim outlives the
+// process lock and is shared by direct, manual and automated Orca entrypoints.
+export function claimOrcaLaunch(root, source) {
+  const id = stripOrcaSessionPrefix(source);
+  if (!id) throw new Error("Missing Orca source");
+  const key = crypto.createHash("sha256").update(id).digest("hex");
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(root, ".orca-launch-" + key), new Date().toISOString(), { flag: "wx", mode: 0o600 });
 }
 
 export function safeReleaseIds(workers, runId, now = Date.now(), cap = DEFAULT_RELEASE_CAP) {

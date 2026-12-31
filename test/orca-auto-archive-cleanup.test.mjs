@@ -216,7 +216,7 @@ test("resource scans only observe, and retry requires matching ownership, no wai
 });
 
 // Match the CLI watch fixtures without depending on memory pressure on this host.
-const mockMemory = ["--import", "data:text/javascript,import os from 'node:os'%3B os.freemem=()=>8*1024**3%3B os.totalmem=()=>16*1024**3"];
+const mockMemory = ["--import", "data:text/javascript,import os from 'node:os'%3B import path from 'node:path'%3B os.homedir=()=>path.dirname(process.argv[process.argv.indexOf('--orca-exe')+1])%3B os.freemem=()=>8*1024**3%3B os.totalmem=()=>16*1024**3"];
 function runHook(args, envExtra = {}) {
   try {
     const stdout = execFileSync(process.execPath, [...(args[0] === "on-rollover" ? mockMemory : []), HOOK_SCRIPT, ...args], {
@@ -799,7 +799,7 @@ function rolloverFixture(t) {
       orcaSessionId: "original", model: "gpt-6-astra", effort: "ultra", ...summary,
     }), "--orca-exe", mock.cliPath, "--cwd", dir, ...flags], env);
   }
-  return { mock, source, neighbor, run };
+  return { mock, source, neighbor, run, file };
 }
 
 test("Orca rollover launches from the exact source with its model, effort and surface", (t) => {
@@ -1196,10 +1196,17 @@ test("regression: broken/missing handoff link, 670ms startup burst duplicate lau
 });
 
 test("direct Orca hook refuses retired sources and duplicate launches after an uncertain receipt", (t) => {
-  const { mock, source, run } = rolloverFixture(t);
+  const { mock, source, run, file } = rolloverFixture(t);
   assert.equal(run({}, { agents: [{ ...source, title: "[DONE] prior" }] }).payload.error, "SOURCE_RETIRED");
   assert.equal(run({}, {}, { CONTEXT_BATON_MEMORY_LIMIT_PCT: "40" }).payload.error, "ROTATION_GUARD_BLOCKED");
   assert.equal(run({}, { launchError: "interrupted", launchExitCode: 1 }).payload.error, "ORCA_LAUNCH_FAILED");
   assert.equal(run().payload.error, "DUPLICATE_ROLLOVER_CLAIM");
+  const other = path.join(path.dirname(file), "another-directory");
+  fs.mkdirSync(other);
+  fs.renameSync(file, path.join(other, "next.md"));
+  const retry = runHook(["on-rollover", path.join(other, "next.md"), JSON.stringify({
+    orcaSessionId: "orca_session_id:original", model: "gpt-6-astra", effort: "ultra",
+  }), "--orca-exe", mock.cliPath, "--cwd", path.dirname(file)]);
+  assert.equal(retry.payload.error, "DUPLICATE_ROLLOVER_CLAIM");
   assert.ok(mock.readCalls().every(args => args[1] !== "launch"));
 });

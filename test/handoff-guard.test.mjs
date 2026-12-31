@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import {
+  withRotationLock,
   checkRotation,
   readRotationHistory,
   safeReleaseIds,
@@ -16,6 +18,23 @@ import {
 } from "../src/handoff-guard.mjs";
 
 const GiB = 1024 ** 3;
+test("a crash releases the rotation on retry, but elapsed time never evicts a live owner", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rotation-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const lock = path.join(root, "rotate-inflight.lock");
+  fs.writeFileSync(lock, JSON.stringify({pid:process.pid, since:"2001-01-01T00:00:00Z"}));
+  assert.throws(() => withRotationLock(root, () => {}), /in progress/);
+  fs.unlinkSync(lock);
+  const url = new URL("../src/handoff-guard.mjs", import.meta.url);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { withRotationLock } from '${url}'; withRotationLock(process.argv[1], () => process.exit(42));`, root]);
+  assert.equal(child.status, 42);
+  fs.writeFileSync(path.join(root, "rotate-inflight.reclaim.lock"), "");
+  withRotationLock(root, () => {
+    assert.throws(() => withRotationLock(root, () => {}, { maxAgeMs: -1 }), /in progress/);
+  });
+  assert.equal(fs.existsSync(lock), false);
+});
 const now = 1700000000000;
 const row = (r = {}) => ({ ts: new Date(now - 60000).toISOString(), oldSessionId: "old", newSessionId: "new", ...r });
 

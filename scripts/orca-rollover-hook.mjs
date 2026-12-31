@@ -26,7 +26,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { safeReleaseIds, memoryStatus, stripOrcaSessionPrefix } from "../src/handoff-guard.mjs";
+import { safeReleaseIds, memoryStatus, stripOrcaSessionPrefix, claimOrcaLaunch, readRotationHistory } from "../src/handoff-guard.mjs";
 
 export const DEFAULT_ORCA_EXE =
   process.env.ORCA_EXE_DEFAULT ||
@@ -1445,13 +1445,16 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
     };
   }
 
-  // Direct hook calls bypass watch. Claim once per source in this handoff
-  // directory, even if Orca starts a session and then loses the receipt.
+  // Honor old directory-local claims before reserving the source across entrypoints.
   try {
     if (memoryStatus(os.freemem(), os.totalmem()).paused) return refuse("ROTATION_GUARD_BLOCKED");
     const key = createHash("sha256").update(sessionId).digest("hex");
-    fs.writeFileSync(path.join(path.dirname(resolvedHandoffPath), ".orca-launch-" + key),
-      new Date().toISOString(), { flag: "wx", mode: 0o600 });
+    const root = path.join(os.homedir(), ".orca", "handoffs");
+    if (fs.existsSync(path.join(path.dirname(resolvedHandoffPath), ".orca-launch-" + key)) ||
+        readRotationHistory(root).some(row => stripOrcaSessionPrefix(row.oldSessionId) === sessionId)) {
+      return refuse("DUPLICATE_ROLLOVER_CLAIM");
+    }
+    claimOrcaLaunch(root, sessionId);
   } catch (err) {
     return refuse(err.code === "EEXIST" ? "DUPLICATE_ROLLOVER_CLAIM" : "ROTATION_GUARD_BLOCKED");
   }
