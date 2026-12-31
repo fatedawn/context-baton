@@ -13,6 +13,7 @@ import {
   initTrustedState,
   prepareHandoff,
   rollbackFromPrev,
+  writeCurrentBaton,
 } from "../src/trusted-core.mjs";
 import {
   HOOK_EVENT_NAME,
@@ -461,4 +462,24 @@ test("SessionStart hook enforces maxChars budget without splitting Unicode code 
   assert.match(ctx, /\[truncated to SessionStart budget/);
   // Verify valid UTF-16 without unpaired surrogates.
   assert.equal(ctx.isWellFormed(), true);
+});
+
+test("SessionStart does not offer a stale ack after the owner advances", (t) => {
+  const { root } = makeTempRepo(t);
+  const { owner } = initTrustedState({
+    repoRoot: root, sessionId: "source", prdContent: "scope", sections: baseSections(),
+  });
+  prepareHandoff({
+    repoRoot: root, expectedGeneration: owner.generation, fromBinding: owner.binding,
+    toSessionId: "target", newBatonId: "staged", sections: baseSections("next"),
+  });
+  writeCurrentBaton({
+    repoRoot: root, expectedGeneration: owner.generation, binding: owner.binding,
+    sections: baseSections("updated"),
+  });
+  const result = runSessionStartHook({ cwd: root, payload: { session_id: "target" } });
+  assert.equal(result.reason, "BATON_VERIFIED");
+  assert.equal(result.hasPending, false);
+  assert.doesNotMatch(result.hookOutput.hookSpecificOutput.additionalContext, /baton ack|Pending Handoff Staged/);
+  assert.equal(getTrustedStatus(root).pending.baton_id, "staged");
 });

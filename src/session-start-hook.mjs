@@ -4,7 +4,6 @@ import {
   ERROR_CODES,
   STATE_DIR_NAME,
   TrustedCoreError,
-  getTrustedStatus,
   loadAndVerifyBaton,
   normalizeScope,
   readRedactionAllowlist,
@@ -189,7 +188,7 @@ function formatVerifiedContext({ baton, owner, liveRepo, pending, stateDir, scop
     baton.sections.next_step,
   ];
 
-  if (pending && pending.state !== "expired") {
+  if (pending) {
     const matchesCurrent =
       typeof sessionId === "string" &&
       sessionId.trim() !== "" &&
@@ -372,14 +371,19 @@ export function runSessionStartHook({
       repoRoot: resolvedCwd,
       scope: safeScope,
       requireCleanWorktree: false,
+      includePending: true,
     });
-    const status = getTrustedStatus(resolvedCwd, { scope: safeScope });
+    const { owner, pending } = verified;
+    const actionable = pending && pending.state !== "expired" &&
+      pending.base_generation === owner.generation && pending.from_session_id === owner.active_session_id &&
+      pending.from_baton_id === owner.active_baton_id && pending.prd_hash === owner.prd_hash &&
+      pending.prd_version === owner.prd_version;
 
     const rawContext = formatVerifiedContext({
       baton: verified.baton,
-      owner: verified.owner,
+      owner,
       liveRepo: verified.liveRepo,
-      pending: status.pending,
+      pending: actionable ? pending : null,
       stateDir,
       scope: safeScope,
       sessionId: eventPayload.session_id,
@@ -395,7 +399,7 @@ export function runSessionStartHook({
       truncated: bounded.truncated,
       batonId: verified.baton.baton_id,
       generation: verified.baton.generation,
-      hasPending: Boolean(status.pending && status.pending.state !== "expired"),
+      hasPending: Boolean(actionable),
       hookOutput: buildHookOutput(bounded.text),
     };
   } catch (err) {

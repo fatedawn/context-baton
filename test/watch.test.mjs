@@ -627,3 +627,12 @@ test("in-memory launch claims without a separate Orca ID survive a restart", (t)
   assert.equal(runWatchTick(opts).reason, "HANDOFF_EXISTS");
   assert.equal(attempts, 1);
 });
+
+test("watch checks host state conflicts before trusting an idle prompt", () => {
+  for (const change of [{ state: "running" }, { mainAgentState: "working" }, { activity: "streaming" },
+    { streaming: true }, { finish_reason: "length" }, { tool_calls: [{}] }]) {
+    const result = runWatchTick({ session: { sessionId: "t", tokens: 220000, status: "idle", ...change,
+      get output() { throw Error("read a busy reply"); } }, freeRamBytes: 8 * GiB });
+    assert.equal(result.reason, "SESSION_NOT_IDLE", JSON.stringify(change));
+  }
+});

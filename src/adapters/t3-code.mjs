@@ -83,8 +83,27 @@ function readSnapshot(input) {
   }
   let items = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns]
     .find((candidate) => Array.isArray(candidate) && candidate.length) ?? [];
-  // MCP pages are monotonic, with numeric positions sometimes encoded as strings.
-  if (Number(items[0]?.position) > Number(items.at(-1)?.position)) items = [...items].reverse();
+  const layers = raw === envelope ? [raw] : [raw, envelope];
+  // A run may contain multiple replies. A run ID alone cannot prove which end is newest.
+  const orders = layers.flatMap(layer => [layer.order, layer.sortOrder]).filter(value => value != null);
+  let descending = /^desc(ending)?$/i.test(orders[0]);
+  let orderConflict = false;
+  if (items.some(item => item?.position != null)) {
+    let previous;
+    for (const [index, item] of items.entries()) {
+      const value = item?.position;
+      const position = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+      if (index === 1) descending = position < previous;
+      if (!Number.isSafeInteger(position) || position < 0 ||
+          (index && (descending ? position >= previous : position <= previous))) {
+        orderConflict = true;
+        break;
+      }
+      previous = position;
+    }
+  }
+  orderConflict ||= orders.some(order => !(descending ? /^desc(ending)?$/i : /^asc(ending)?$/i).test(order));
+  if (descending) items = [...items].reverse();
 
   const id = raw.threadId ?? raw.id;
   const status = raw.status ?? raw.state ?? "unknown";
@@ -93,21 +112,17 @@ function readSnapshot(input) {
   const lastType = String(finalItem?.type ?? "").trim().toLowerCase();
   const lastRole = itemRole(finalItem);
   // Older pages are safe only if the last item is proven to be from the latest run.
-  const layers = raw === envelope ? [raw] : [raw, envelope];
   const latestRuns = layers.map(layer => layer.latestRunId).filter(id => id != null);
-  const blocked = hostBlocksRollover(raw, status) || layers.some(layer =>
+  const blocked = orderConflict || hostBlocksRollover(raw, status) || layers.some(layer =>
     layer.readOnly || layer.movedTo || (layer !== raw && hostBlocksRollover(layer)) ||
-    (layer.state != null && hostBlocksRollover(layer, layer.state)) ||
     layer.pageInfo?.hasNextPage || layer.totalCount > items.length ||
-    ((layer.hasMore || layer.nextCursor != null) &&
-      (!latestRuns.length || /^asc/i.test(layer.order ?? layer.sortOrder)))) ||
+    ((layer.hasMore || layer.nextCursor != null) && (!latestRuns.length || !descending))) ||
     latestRuns.some(run => !run || run !== finalItem?.runId) ||
     items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||
     (lastType && !["assistant_message", "assistant", "agent", "message", "text"].includes(lastType)) ||
     !finalItem || hostBlocksRollover(finalItem) || [finalItem.status, finalItem.state, finalItem.activity].some(
       value => value != null && !["completed", "done", "idle"].includes(String(value).trim().toLowerCase())
-    ) || finalItem.truncated || finalItem.textTruncated ||
-    finalItem.nextTextOffset != null || finalItem.toolCalls?.length > 0 ||
+    ) ||
     (Array.isArray(finalItem.content) && finalItem.content.some(part => part?.type === "tool_use"));
   const tokenCount = parseNonNegativeTokenCount(Object.hasOwn(raw, "currentContextTokens") ? raw.currentContextTokens : raw.inputTokens);
 
@@ -157,7 +172,8 @@ export function evaluateT3Rollover({
     freeRamBytes,
   });
   // Native T3 messages end with a completed agent item, without a terminal prompt.
-  const completedReply = String(latest?.status).toLowerCase() === "completed" && latest.type === "assistant_message" &&
+  const completedReply = latest?.type === "assistant_message" &&
+    [latest.status, latest.state].some(value => /^(completed|done)$/i.test(String(value).trim())) &&
     core.classification.reason === "unrecognized_tail_no_idle_prompt";
   const classification = completedReply
     ? { ...core.classification, state: "COMPLETED", reason: "t3_completed_reply", safeToRollover: true }

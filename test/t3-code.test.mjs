@@ -186,7 +186,7 @@ test("T3 rejects stale pages and non-assistant tails before inspecting a prompt"
   assert.equal(evaluate({ ...latest, runId: undefined }, { latestRunId: "r" }).reason, "NOT_IDLE");
   assert.equal(evaluate(latest, {}, { hasMore: true }).reason, "NOT_IDLE");
   assert.equal(evaluate(latest, {}, { nextCursor: "more" }).reason, "NOT_IDLE");
-  assert.ok(evaluate(latest, { latestRunId: "r" }, { hasMore: true }).safeToRollover);
+  assert.ok(evaluate(latest, { latestRunId: "r" }, { hasMore: true, order: "desc" }).safeToRollover);
   for (const currentContextTokens of [undefined, 1]) {
     const result = evaluate({ ...latest, get text() { throw new Error("early read"); } }, { currentContextTokens });
     assert.equal(result.gitSnapshot, null);
@@ -236,4 +236,40 @@ test("T3 checks both layers of activity, errors, tool calls and pagination", () 
   }
   assert.equal(evaluate({ status: "COMPLETED" }).safeToRollover, true);
   assert.equal(evaluate({}, {}, {}, { oldSessionId: "other" }).rotationGuard.ok, false);
+});
+
+test("T3 blocks partial replies even with a completed status", () => {
+  const item = { status: "completed", type: "assistant_message", text: "Done.\n>" };
+  const thread = { id: "t", status: "idle", inputTokens: 240000 };
+  for (const signal of [{ finish_reason: "length" }, { finishReason: "MAX_TOKENS" }, { stopReason: "tool_use" },
+    { stop_reason: "max_tokens" }, { tool_calls: [{}] }, { streaming: true }, { isStreaming: true },
+    { mainAgentState: "working" }, { isPartial: true }, { partial: true }]) {
+    for (const snapshot of [{ thread, items: [{ ...item, ...signal }] }, { thread, items: [item], ...signal }]) {
+      assert.equal(evaluateT3Rollover({ thread: snapshot }).reason, "NOT_IDLE", JSON.stringify(signal));
+    }
+  }
+});
+
+test("T3 completion signals admit finished messages without overriding the FSM", () => {
+  for (const end of [{ status: "done" }, { state: "COMPLETED" }, { status: "completed", finish_reason: "stop" }]) {
+    const evaluate = text => evaluateT3Rollover({ thread: { id: "t", status: "idle", inputTokens: 240000,
+      items: [{ type: "assistant_message", text, ...end }] } });
+    assert.ok(evaluate("Tests passed.").safeToRollover);
+    assert.equal(evaluate("Approve? [Y/n]").safeToRollover, false);
+  }
+});
+
+test("proof of the latest end of a T3 page needs direction and run identity", () => {
+  const reply = { runId: "r", type: "assistant_message", status: "completed", text: "All done." };
+  const input = { id: "t", status: "idle", inputTokens: 240000, latestRunId: "r" };
+  const user = { role: "user", text: "One more thing", runId: "r" };
+  const check = (items, meta) => evaluateT3Rollover({ thread: { ...input, items, ...meta } });
+  assert.equal(check([user, reply], { order: "desc" }).reason, "NOT_IDLE");
+  assert.ok(check([reply, user], { order: "desc", hasMore: true }).safeToRollover);
+  assert.equal(check([user, reply], { hasMore: true }).reason, "NOT_IDLE");
+  assert.equal(check([reply], { hasMore: true }).reason, "NOT_IDLE");
+  assert.equal(check([{ ...reply, position: 2 }, { ...user, position: 3 },
+    { ...user, position: 1 }], { hasMore: true }).reason, "NOT_IDLE");
+  assert.equal(check([{ ...user, position: 1 }, { ...reply, position: 1 }], {}).reason, "NOT_IDLE");
+  assert.ok(check([{ ...reply, position: 2 }, { ...user, position: 1 }], { hasMore: true }).safeToRollover);
 });

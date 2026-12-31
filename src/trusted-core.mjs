@@ -513,7 +513,13 @@ function hashWorktreeEntry(hash, buf, root, record, name) {
       file = path.join(file, part);
       stat = fs.lstatSync(file, { throwIfNoEntry: false });
       if (!stat) break;
-      if (i < parts.length - 1 && !stat.isDirectory()) throw new Error();
+      if (i < parts.length - 1 && !stat.isDirectory()) {
+        // A regular file can replace a tracked directory. Git lists that
+        // file separately and reports its former children as deleted.
+        if (!stat.isFile()) throw new Error();
+        stat = undefined;
+        break;
+      }
     }
     hash.update(record).update("\0");
     if (!stat) {
@@ -2027,7 +2033,13 @@ export function updatePrd({
  */
 export function loadAndVerifyBaton(options = {}) {
   const paths = getStatePaths(options.repoRoot, options);
-  return withStateLock(paths, () => verifyLocked(paths, options));
+  return withStateLock(paths, () => {
+    const verified = verifyLocked(paths, options);
+    if (options.includePending) {
+      verified.pending = fs.existsSync(paths.pendingJsonPath) ? readPending(paths) : null;
+    }
+    return verified;
+  });
 }
 
 function readActiveState(paths, { confirmedUpdate = false } = {}) {

@@ -149,13 +149,20 @@ function runCommandSpec(spec, extraArgs = [], cwd = process.cwd(), envExtra = nu
 
 const IDLE_STATUSES = new Set(["idle", "completed", "done", "ready", "stopped"]);
 
-// A terminal prompt must never override explicit host activity.
+const COMPLETE_REASONS = new Set(["stop", "end_turn", "stop_sequence", "completed", "done", "success"]);
+
+// A terminal prompt must never override explicit host activity or truncated output.
 export function hostBlocksRollover(src, status = src.status) {
   const tasks = src.pendingBackgroundTasks;
   return Boolean(src.ok === false || src.error || src.isError === true || src.activeRunId || src.blocked ||
     src.archived || src.blockedOnThreadWait || (src.pendingRequestCount ?? 0) !== 0 ||
     (tasks != null && (!Array.isArray(tasks) || tasks.length)) ||
-    (status != null && (typeof status !== "string" || !IDLE_STATUSES.has(status.toLowerCase()))));
+    src.streaming || src.isStreaming || src.partial || src.isPartial || src.truncated || src.textTruncated ||
+    src.nextTextOffset != null || src.toolCalls?.length || src.tool_calls?.length ||
+    [src.finishReason, src.finish_reason, src.stopReason, src.stop_reason].some(reason =>
+      reason != null && (typeof reason !== "string" || !COMPLETE_REASONS.has(reason.trim().toLowerCase()))) ||
+    [status, src.state, src.activity, src.mainAgentState].some(value =>
+      value != null && (typeof value !== "string" || !IDLE_STATUSES.has(value.trim().toLowerCase()))));
 }
 
 /**

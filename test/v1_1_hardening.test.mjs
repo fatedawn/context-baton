@@ -777,3 +777,23 @@ test("CLI never opens credential file inputs and block policy leaves both journa
     assert.equal(fs.existsSync(path.join(root, ".context-baton", "scopes", "private", file)), false);
   }
 });
+
+test("a tracked directory replaced by a file binds the replacement bytes", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const entry = path.join(root, "tree");
+  fs.mkdirSync(entry);
+  fs.writeFileSync(path.join(entry, "child"), "old");
+  git(["add", "tree/child"]);
+  const { owner } = initialize(root);
+  fs.unlinkSync(path.join(entry, "child"));
+  fs.rmdirSync(entry);
+  fs.writeFileSync(entry, "first");
+  const opts = { requireCleanWorktree: false };
+  const pending = stage(root, owner, opts);
+  fs.writeFileSync(entry, "other");
+  assert.throws(() => acknowledge(root, pending, opts), { code: ERROR_CODES.WORKTREE_DIRTY });
+  assert.equal(getTrustedStatus(root).owner.active_session_id, "source");
+  fs.writeFileSync(entry, "first");
+  acknowledge(root, pending, opts);
+  assert.equal(fs.readFileSync(entry, "utf8"), "first");
+});

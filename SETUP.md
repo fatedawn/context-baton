@@ -24,7 +24,7 @@ v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子�
 
 ### Orca
 
-v1.8.4 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
+v1.8.5 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
 
 ### T3 Code
 
@@ -34,7 +34,7 @@ v1.8.4 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中�
 t3 thread show THREAD_ID --messages 1 --json | node --input-type=module -e "import fs from 'node:fs'; import {evaluateT3Rollover} from './src/adapters/t3-code.mjs'; const {status,reason,safeToRollover}=evaluateT3Rollover({thread:fs.readFileSync(0,'utf8')}); console.log({status,reason,safeToRollover})"
 ```
 
-T3 v0.1.13 的线程快照不保证提供当前上下文用量。宿主有可靠读数时填入 `thread.currentContextTokens` 或 `thread.inputTokens`。v1.8.0 起不再把 `tokenCount` 和 `usage` 当作当前用量。缺少用量、只有元数据、末条消息被截断或仍待回复时，保留原会话。MCP 中完整且已完成的 `assistant_message` 无需附加终端提示符。分页结果需用 `latestRunId` 与末条的 `runId` 核实最新回复。仅放行时才按需采集 Git。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
+T3 v0.1.13 的线程快照不保证提供当前上下文用量。宿主有可靠读数时填入 `thread.currentContextTokens` 或 `thread.inputTokens`。v1.8.0 起不再把 `tokenCount` 和 `usage` 当作当前用量。缺少用量、只有元数据、末条消息被截断或仍待回复时，保留原会话。MCP 中完整且已完成的 `assistant_message` 无需附加终端提示符。分页结果需用 `latestRunId` 与最新回复的 `runId` 核实身份。如果还有更多记录，需通过递减的 `position` 或明确的 `order: "desc"` 证明当前页从最新消息开始。页序不明、宿主仍忙、回复被截断或等待工具结果时，保持原会话。仅放行时才按需采集 Git。自动交接前传入 `state: { oldSessionId, history, freeBytes, totalBytes }` 检查重复启动、冷却与内存。若只传快照，则仅作状态和阈值判断。
 
 没有可靠读数时，等待空闲并人工核对目标，再用以下函数生成草稿。它不执行门禁，不读取聊天正文来推断进度。仅在已核实本机项目路径后才打开 Git 采集。
 
