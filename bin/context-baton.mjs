@@ -103,6 +103,8 @@ Trusted state options:
   resources [--run <id>] [--watch] [--html <path>] [--json]   Read only, --watch repeats every 5 min
   resources --run <id> --release <dispatch> --apply           Retry one overdue worker
   baton prepare --generation N --to-session <id> [--timeout-ms N] [--input <file>]
+  baton ack --session <id> --baton <id> --generation N --prd-hash <sha256>
+  Add --allow-dirty to init, prepare and ack to hand off unchanged local edits.
   baton verify [--accept-branch-change] [--accept-worktree-move] [--allow-dirty]
   abort-handoff [--reason <text>] [--timeout-ms <minimum age>] [--force]
   stress [--rounds N]            Use a disposable fixture and report measured JSON

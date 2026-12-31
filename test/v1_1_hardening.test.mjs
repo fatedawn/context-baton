@@ -443,6 +443,88 @@ function acknowledge(root, pending, options = {}) {
   });
 }
 
+test("dirty handoffs bind file bytes and staged blobs until ack", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const { owner } = initialize(root);
+  const opt = { requireCleanWorktree: false };
+  const file = path.join(root, "待续 work.txt");
+  fs.writeFileSync(file, "first");
+  git(["add", "--", path.basename(file)]);
+  fs.writeFileSync(file, "again");
+  const extra = path.join(root, "new file");
+  fs.writeFileSync(extra, "draft");
+  assert.throws(() => stage(root, owner), { code: ERROR_CODES.WORKTREE_DIRTY });
+  const pending = stage(root, owner, opt);
+  assert.match(pending.worktree_sha256, /^[a-f0-9]{64}$/);
+  const refuse = () => {
+    assert.throws(() => acknowledge(root, pending, opt), { code: ERROR_CODES.WORKTREE_DIRTY });
+    assert.equal(getTrustedStatus(root).owner.active_session_id, "source");
+  };
+  fs.writeFileSync(extra, "other");
+  refuse();
+  fs.writeFileSync(extra, "draft");
+  fs.writeFileSync(file, "third");
+  git(["add", "--", path.basename(file)]);
+  fs.writeFileSync(file, "again");
+  refuse();
+  fs.writeFileSync(file, "first");
+  git(["add", "--", path.basename(file)]);
+  fs.writeFileSync(file, "again");
+  acknowledge(root, pending, opt);
+  assert.equal(getTrustedStatus(root).owner.active_session_id, "destination");
+  assert.equal(fs.readFileSync(file, "utf8"), "again");
+  assert.equal(git(["show", ":" + path.basename(file)]), "first");
+});
+
+test("allow-dirty requires a live snapshot and rejects a first commit during handoff", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const { owner } = initialize(root);
+  const opt = { requireCleanWorktree: false };
+  fs.writeFileSync(path.join(root, "draft"), "keep");
+  assert.throws(() => stage(root, owner, { ...opt, bindingOverride: owner.binding }),
+    { code: ERROR_CODES.WORKTREE_DIRTY });
+  const pending = stage(root, owner, opt);
+  git(["-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "first"]);
+  assert.throws(() => acknowledge(root, pending, opt), { code: ERROR_CODES.FINGERPRINT_MISMATCH });
+  assert.equal(getTrustedStatus(root).owner.active_session_id, "source");
+});
+
+test("allow-dirty cannot accept new changes after a clean prepare", (t) => {
+  const { root } = makeTempRepo(t);
+  const { owner } = initialize(root);
+  const pending = stage(root, owner);
+  fs.writeFileSync(path.join(root, "created"), "changed");
+  assert.throws(() => acknowledge(root, pending, { requireCleanWorktree: false }),
+    { code: ERROR_CODES.WORKTREE_DIRTY });
+  assert.equal(getTrustedStatus(root).owner.active_session_id, "source");
+});
+
+test("dirty handoffs refuse missing snapshots and deletion changes in a nested project", (t) => {
+  const { root, git } = makeTempRepo(t);
+  const subdir = path.join(root, "nested");
+  fs.mkdirSync(subdir);
+  const file = path.join(root, "deleted");
+  fs.writeFileSync(file, "base");
+  git(["add", "deleted"]);
+  fs.unlinkSync(file);
+  const { owner } = initialize(subdir);
+  const opt = { requireCleanWorktree: false };
+  const pending = stage(subdir, owner, opt);
+  const pathPending = path.join(subdir, ".context-baton", "pending-handoff.json");
+  const original = fs.readFileSync(pathPending);
+  const legacy = JSON.parse(original);
+  delete legacy.worktree_sha256;
+  fs.writeFileSync(pathPending, JSON.stringify(legacy));
+  const reject = () => assert.throws(() => acknowledge(subdir, pending, opt), { code: ERROR_CODES.WORKTREE_DIRTY });
+  reject();
+  fs.writeFileSync(pathPending, original);
+  fs.writeFileSync(file, "base");
+  reject();
+  fs.unlinkSync(file);
+  acknowledge(subdir, pending, opt);
+  assert.equal(fs.existsSync(file), false);
+});
+
 test("transcript CLI keeps original whitespace, provenance and a global Unicode-safe budget", (t) => {
   const { root } = makeTempRepo(t);
   const content = "prefix ".repeat(80) + "hit \n\t界🧪  end";

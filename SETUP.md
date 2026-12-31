@@ -2,6 +2,12 @@
 
 [按宿主接入](#host-integration) · [English](#english) · [中文配置指南](#中文配置指南)
 
+## 保留未提交改动 · Hand off local edits
+
+默认要求工作树干净。如需在原工作树接力，请给 `baton init`、`baton verify`、`baton prepare` 和 `baton ack` 显式加 `--allow-dirty`。准备时暂停编辑，直至接收方确认。只记录 Git 可见改动的摘要，不复制文件。被忽略的文件不受保护。遇到冲突、已修改的子模块或无法读取的文件时停止。若准备后内容或暂存区发生变化，保留原窗口，核实后撤销待接力记录并重新准备。旧版带改动的待接力记录也要重新准备。
+
+By default the CLI requires a clean checkout. To keep local edits, use `--allow-dirty` on init, verify, prepare and ack in the same working tree. Pause edits until ack. Only a digest of Git-visible changes is saved. Ignored files are outside the check. If the snapshot changes or an older dirty handoff lacks a digest, keep the source session, review the changes, abort the pending handoff and prepare again.
+
 ## Host integration
 
 Start with one snapshot. The JavaScript adapter evaluates a supplied object and writes only when asked. It does not connect to a host or close a session. A Markdown summary and the verified state used by SessionStart are separate formats.
@@ -12,7 +18,7 @@ v1.8.1 起，文件状态源配合启动钩子使用时，通过硬链接原子�
 
 ### Orca
 
-v1.8.2 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源提供 orcaSessionId 时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
+v1.8.3 的 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源提供 orcaSessionId 时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
 
 ### T3 Code
 

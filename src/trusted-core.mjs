@@ -195,6 +195,7 @@ const ALLOWED_PENDING_KEYS = new Set([
   "prd_hash",
   "binding",
   "prepared_at",
+  "worktree_sha256",
   "timeout_ms",
   "expires_at",
   "state",
@@ -495,19 +496,57 @@ export function verifyFingerprintPolicy(
   return { ok, binding: actual, warnings, recoverable: !ok, needs_reanchor: !ok, accepted: ok && warnings.length > 0 };
 }
 
-export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton_id = "" } = {}) {
+// Porcelain v2 includes the staged blob and mode. Git does not hash working
+// copies or untracked files, so bind those bytes separately without writing objects.
+function hashWorktreeEntry(hash, buf, root, record, name) {
+  try {
+    if (record.startsWith("u ") || /^1 .. S/.test(record) || name.endsWith("/")) {
+      throw new Error();
+    }
+    const file = path.resolve(root, name);
+    if (path.relative(root, file).split(path.sep)[0] === "..") throw new Error();
+    hash.update(record).update("\0");
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) {
+      if (!/^1 (D.|.D)/.test(record)) throw new Error();
+      hash.update("deleted\0");
+    } else if (stat.isSymbolicLink()) {
+      hash.update("link\0").update(fs.readlinkSync(file, { encoding: "buffer" })).update("\0");
+    } else if (stat.isFile()) {
+      hash.update("file " + stat.mode + " " + stat.size + "\0");
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      try {
+        let count = 0;
+        while (count < stat.size) {
+          const n = fs.readSync(fd, buf, 0, Math.min(buf.length, stat.size - count));
+          if (!n) throw new Error();
+          hash.update(buf.subarray(0, n));
+          count += n;
+        }
+        const after = fs.fstatSync(fd);
+        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ino !== stat.ino) throw new Error();
+      } finally {
+        fs.closeSync(fd);
+      }
+    } else throw new Error();
+  } catch {
+    throw new TrustedCoreError(ERROR_CODES.WORKTREE_DIRTY, "Cannot safely snapshot a changed path.");
+  }
+}
+
+export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton_id = "", snapshot = false } = {}) {
   const targetCwd = normalizeAbsolutePath(path.resolve(cwd), "cwd");
-  const runGit = (args, { preserveLeadingWhitespace = false } = {}) => {
+  const runGit = (args, raw = false) => {
     try {
       const stdout = execFileSync("git", args, {
         cwd: targetCwd,
-        encoding: "utf8",
+        encoding: raw ? "buffer" : "utf8",
         timeout: 15000,
         stdio: ["ignore", "pipe", "pipe"],
       });
       return {
         ok: true,
-        stdout: preserveLeadingWhitespace ? stdout.replace(/[\r\n]+$/, "") : stdout.trim(),
+        stdout: raw ? new TextDecoder("utf-8", { fatal: true }).decode(stdout) : stdout.trim(),
       };
     } catch (err) {
       return { ok: false, stdout: "", status: err.status };
@@ -540,10 +579,8 @@ export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton
   if (!remoteRes.ok && remoteRes.status !== 1) {
     throw new TrustedCoreError(ERROR_CODES.FINGERPRINT_INVALID, "Could not read the Git remote.");
   }
-  const statusRes = runGit(["-c", "core.quotePath=false", "-c", "status.relativePaths=false",
-    "-c", "color.status=false", "status", "--short", "--no-renames", "-uall"], {
-    preserveLeadingWhitespace: true,
-  });
+  const statusRes = runGit(["--no-optional-locks", "status", "--porcelain=v2", "-z",
+    "--no-renames", "--ignore-submodules=none", "-uall"], true);
   if ((!branchRes.stdout && !headRes.ok) || !statusRes.ok || !commonDirRes.ok) {
     throw new TrustedCoreError(
       ERROR_CODES.FINGERPRINT_INVALID,
@@ -552,14 +589,25 @@ export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton
     );
   }
 
-  const rawLines = statusRes.stdout ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
-  // Exclude our own internal .context-baton runtime directory from dirty checks.
   const subpath = path.relative(worktree, targetCwd).split(path.sep).join("/") || ".";
   const internal = path.posix.join(subpath, STATE_DIR_NAME);
-  const dirtyFiles = rawLines.filter((line) => {
-    const filePart = line.slice(3).trim().replace(/^"|"$/g, "");
-    return filePart !== internal && !filePart.startsWith(internal + "/");
-  });
+  const dirtyFiles = [];
+  const hash = snapshot ? crypto.createHash("sha256") : null;
+  let buffer;
+  for (const record of statusRes.stdout.split("\0")) {
+    if (!record) continue;
+    // Fixed fields before the raw path: 8 for ordinary changes, 10 for conflicts.
+    const fields = record[0] === "1" ? 8 : record[0] === "u" ? 10 : 1;
+    const name = record.split(" ").slice(fields).join(" ");
+    // Keep raw paths for hashing, but do not inject control characters into reports.
+    if (!name || !["1", "u", "?"].includes(record[0])) {
+      throw new TrustedCoreError(ERROR_CODES.FINGERPRINT_INVALID, "Unexpected Git status record.");
+    }
+    if (name.startsWith(internal + "/")) continue;
+    const xy = record[0] === "?" ? "??" : record.slice(2, 4).replaceAll(".", " ");
+    dirtyFiles.push(xy + " " + (/[\x00-\x1f]/.test(name) ? JSON.stringify(name) : name));
+    if (hash) hashWorktreeEntry(hash, buffer ??= Buffer.allocUnsafe(65536), worktree, record, name);
+  }
 
   const binding = {
     repo_root: repoRoot,
@@ -577,6 +625,7 @@ export function collectRepoBinding(cwd = process.cwd(), { session_id = "", baton
     head: headRes.ok ? headRes.stdout : null,
     dirtyFiles,
     isClean: dirtyFiles.length === 0,
+    ...(hash && dirtyFiles.length ? { worktree_sha256: hash.digest("hex") } : {}),
   };
 }
 
@@ -1532,6 +1581,10 @@ export function validatePendingHandoffSchema(pending) {
       }
     );
   }
+  if (pending.worktree_sha256 !== undefined &&
+      (typeof pending.worktree_sha256 !== "string" || !SHA256_HEX_RE.test(pending.worktree_sha256))) {
+    throw new TrustedCoreError(ERROR_CODES.SCHEMA_INVALID, "Invalid pending worktree digest.");
+  }
   if (typeof pending.prd_hash !== "string" || !SHA256_HEX_RE.test(pending.prd_hash)) {
     throw new TrustedCoreError(
       ERROR_CODES.SCHEMA_INVALID,
@@ -1615,6 +1668,7 @@ export function validatePendingHandoffSchema(pending) {
     prd_hash: pending.prd_hash,
     binding: normalizedBinding,
     prepared_at: pending.prepared_at.trim(),
+    ...(pending.worktree_sha256 ? { worktree_sha256: pending.worktree_sha256 } : {}),
     ...(pending.timeout_ms !== undefined ? { timeout_ms: pending.timeout_ms } : {}),
     ...(pending.expires_at !== undefined ? { expires_at: pending.expires_at.trim() } : {}),
     ...(pending.state !== undefined ? { state: pending.state } : {}),
@@ -1622,8 +1676,11 @@ export function validatePendingHandoffSchema(pending) {
   };
 }
 
-function getRepoBindingForMutation(repoRoot, { session_id, baton_id, bindingOverride = null }) {
+function getRepoBindingForMutation(repoRoot, { session_id, baton_id, bindingOverride = null, snapshot = false }) {
   if (bindingOverride) {
+    if (snapshot) {
+      throw new TrustedCoreError(ERROR_CODES.WORKTREE_DIRTY, "Local edits require a live worktree snapshot.");
+    }
     const { dirtyFiles, ...rawBinding } = bindingOverride;
     return {
       binding: normalizeBinding(rawBinding),
@@ -1631,7 +1688,7 @@ function getRepoBindingForMutation(repoRoot, { session_id, baton_id, bindingOver
       isClean: !(Array.isArray(dirtyFiles) && dirtyFiles.length > 0),
     };
   }
-  return collectRepoBinding(repoRoot, { session_id, baton_id });
+  return collectRepoBinding(repoRoot, { session_id, baton_id, snapshot });
 }
 
 /**
@@ -2187,6 +2244,7 @@ export function prepareHandoff({
     }
 
     const live = getRepoBindingForMutation(paths.repoRoot, {
+      snapshot: !requireCleanWorktree,
       session_id: callerBinding.session_id,
       baton_id: callerBinding.baton_id,
       bindingOverride,
@@ -2255,6 +2313,7 @@ export function prepareHandoff({
         prd_hash: baton.prd.sha256,
         binding: baton.binding,
         prepared_at: now,
+        ...(live.worktree_sha256 ? { worktree_sha256: live.worktree_sha256 } : {}),
         state: "pending",
         timeout_ms: timeoutMs,
         expires_at: new Date(Date.parse(now) + timeoutMs).toISOString(),
@@ -2439,6 +2498,7 @@ export function ackHandoff({
     verifyFingerprint(pending.binding, successorBinding);
 
     const live = getRepoBindingForMutation(paths.repoRoot, {
+      snapshot: !requireCleanWorktree,
       session_id: successorBinding.session_id,
       baton_id: successorBinding.baton_id,
       bindingOverride,
@@ -2449,6 +2509,13 @@ export function ackHandoff({
       { requireCleanWorktree, dirtyFiles: live.dirtyFiles }
     );
 
+    if (pending.binding.head_sha !== live.binding.head_sha) {
+      throw new TrustedCoreError(ERROR_CODES.FINGERPRINT_MISMATCH, "Git HEAD changed since prepare.");
+    }
+    if (pending.worktree_sha256 !== live.worktree_sha256) {
+      throw new TrustedCoreError(ERROR_CODES.WORKTREE_DIRTY,
+        "Worktree changed since prepare. The original session remains active.");
+    }
     if (expireIfDue(paths, pending).state === "expired") {
       throw new TrustedCoreError(ERROR_CODES.HANDOFF_TIMEOUT, "The handoff expired during verification.");
     }
