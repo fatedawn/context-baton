@@ -250,6 +250,27 @@ test("T3 blocks partial replies even with a completed status", () => {
   }
 });
 
+test("T3 blocks alternate active, incomplete, tool and non-first page signals", () => {
+  const reply = { type: "assistant_message", status: "completed", runId: "r", messageId: "m2", text: "Done." };
+  const base = { id: "t", status: "idle", inputTokens: 240000, latestRunId: "r" };
+  const check = (items, metadata = {}) => evaluateT3Rollover({ thread: { ...base, items, ...metadata } });
+  for (const signal of [
+    { state: "working" }, { state: "busy" }, { state: "executing" }, { state: "thinking" },
+    { state: "spawning" }, { streaming: true }, { isStreaming: true },
+  ]) {
+    assert.equal(check([{ type: "tool_result", ...signal }, reply]).reason, "NOT_IDLE", JSON.stringify(signal));
+  }
+  for (const signal of [{ incomplete: true }, { isComplete: false }, { done: false }]) {
+    assert.equal(check([reply], signal).reason, "NOT_IDLE", JSON.stringify(signal));
+  }
+  for (const type of ["TOOL_USE", "tool_call", "function_call"]) {
+    assert.equal(check([{ ...reply, content: [{ type }] }]).reason, "NOT_IDLE", type);
+  }
+  assert.equal(check([{ ...reply, type: undefined, role: "assistant" }]).safeToRollover, true);
+  assert.equal(check([reply], { pageInfo: { pageToken: "older-page" } }).reason, "NOT_IDLE");
+  assert.equal(check([reply], { latestAssistantMessageId: "older-reply" }).reason, "NOT_IDLE");
+});
+
 test("T3 completion signals admit finished messages without overriding the FSM", () => {
   for (const end of [{ status: "done" }, { state: "COMPLETED" }, { status: "completed", finish_reason: "stop" }]) {
     const evaluate = text => evaluateT3Rollover({ thread: { id: "t", status: "idle", inputTokens: 240000,

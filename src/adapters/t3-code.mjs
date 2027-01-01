@@ -10,6 +10,7 @@ import { hostBlocksRollover, resolveRolloverThreshold } from "../watch.mjs";
 
 const ACTIVE_ITEM_STATUSES = new Set([
   "pending", "preparing", "queued", "starting", "running", "in_progress", "in-progress", "streaming", "waiting",
+  "working", "busy", "executing", "thinking", "spawning",
   "awaiting_approval", "awaiting-approval", "launching",
 ]);
 
@@ -37,7 +38,7 @@ function itemRole(item) {
 
 function itemIsActive(item) {
   if (!item || typeof item !== "object") return false;
-  if (item.pending === true || item.requiresApproval === true) return true;
+  if (item.pending === true || item.requiresApproval === true || item.streaming === true || item.isStreaming === true) return true;
   return [item.status, item.state, item.activity].some(state =>
     ACTIVE_ITEM_STATUSES.has(String(state).trim().toLowerCase()));
 }
@@ -129,7 +130,7 @@ function readSnapshot(input) {
       (layer.latestTurnId != null && layer.latestTurnId !== finalItem?.turnId)) ||
     pages.some(page => page.beforePosition != null || page.offset > 0 || page.page > 1 ||
       page.hasPreviousPage || page.hasNextPage || page.previousCursor != null || page.prevCursor != null ||
-      page.nextPageToken != null || page.total > items.length || page.totalCount > items.length ||
+      page.nextPageToken != null || page.pageToken != null || page.total > items.length || page.totalCount > items.length ||
       ((page.hasMore || page.nextCursor != null) && (!latestRuns.length || !descending))) ||
     latestRuns.some(run => !run || run !== finalItem?.runId) ||
     items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||
@@ -137,7 +138,8 @@ function readSnapshot(input) {
     !finalItem || hostBlocksRollover(finalItem) || [finalItem.status, finalItem.state, finalItem.activity].some(
       value => value != null && !["completed", "done", "idle"].includes(String(value).trim().toLowerCase())
     ) ||
-    (Array.isArray(finalItem.content) && finalItem.content.some(part => part?.type === "tool_use"));
+    layers.some(layer => layer.latestAssistantMessageId != null && layer.latestAssistantMessageId !== (finalItem?.messageId ?? finalItem?.id)) ||
+    (Array.isArray(finalItem.content) && finalItem.content.some(part => ["tool_use", "tool_call", "function_call"].includes(String(part?.type).toLowerCase())));
   const tokenCount = parseNonNegativeTokenCount(Object.hasOwn(raw, "currentContextTokens") ? raw.currentContextTokens : raw.inputTokens);
 
   const turnCount =
@@ -186,7 +188,7 @@ export function evaluateT3Rollover({
     freeRamBytes,
   });
   // Native T3 messages end with a completed agent item, without a terminal prompt.
-  const completedReply = latest?.type === "assistant_message" &&
+  const completedReply = ["assistant_message", "assistant", "agent"].includes(String(latest?.type ?? latest?.role ?? "").toLowerCase()) &&
     [latest.status, latest.state].some(value => /^(completed|done)$/i.test(String(value).trim())) &&
     core.classification.reason === "unrecognized_tail_no_idle_prompt";
   const classification = completedReply

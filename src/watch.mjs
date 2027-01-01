@@ -158,6 +158,7 @@ export function hostBlocksRollover(src, status = src.status) {
   return Boolean(src.ok === false || src.error || src.isError === true || src.activeRunId || src.blocked ||
     src.activeTurnId || src.currentTurnId || src.currentRunId ||
     src.archived || src.blockedOnThreadWait || (src.pendingRequestCount ?? 0) !== 0 ||
+    src.incomplete === true || src.isComplete === false || src.done === false ||
     (tasks != null && (!Array.isArray(tasks) || tasks.length)) ||
     src.streaming || src.isStreaming || src.partial || src.isPartial || src.truncated || src.textTruncated ||
     src.nextTextOffset != null || src.toolCalls?.length || src.tool_calls?.length ||
