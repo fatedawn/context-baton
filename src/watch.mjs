@@ -13,6 +13,7 @@ import {
 import {
   assertSafeCliPrompt,
   stripOrcaSessionPrefix,
+  normalizeWorktreeIdentity,
   checkActiveRelayBeforeSpawn,
   detectSilentRelayStall,
 } from "./handoff-guard.mjs";
@@ -155,6 +156,7 @@ const COMPLETE_REASONS = new Set(["stop", "end_turn", "stop_sequence", "complete
 export function hostBlocksRollover(src, status = src.status) {
   const tasks = src.pendingBackgroundTasks;
   return Boolean(src.ok === false || src.error || src.isError === true || src.activeRunId || src.blocked ||
+    src.activeTurnId || src.currentTurnId || src.currentRunId ||
     src.archived || src.blockedOnThreadWait || (src.pendingRequestCount ?? 0) !== 0 ||
     (tasks != null && (!Array.isArray(tasks) || tasks.length)) ||
     src.streaming || src.isStreaming || src.partial || src.isPartial || src.truncated || src.textTruncated ||
@@ -414,7 +416,7 @@ export function runWatchTick({
     worktreeId: setting(worktreeId),
     // A home path is redacted from the hook payload. Bind the exact host ID without exposing it.
     worktreeIdHash: typeof worktreeId === "string" && !setting(worktreeId)
-      ? crypto.createHash("sha256").update(worktreeId).digest("hex") : undefined,
+      ? crypto.createHash("sha256").update(normalizeWorktreeIdentity(worktreeId)).digest("hex") : undefined,
     model: setting(src.model ?? model),
     effort: setting(src.effort ?? src.reasoningEffort),
     reasoningEffort: setting(src.reasoningEffort),

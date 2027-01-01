@@ -86,12 +86,12 @@ function readSnapshot(input) {
     .filter(list => Array.isArray(list) && list.length);
   let items = lists[0] ?? [];
   // A run may contain multiple replies. A run ID alone cannot prove which end is newest.
-  const pages = layers.flatMap(layer => [layer, layer.pagination, layer.pageInfo]).filter(Boolean);
-  const orders = pages.flatMap(page => [page.order, page.sortOrder,
+  const pages = layers.flatMap(layer => [layer, layer.pagination, layer.pageInfo, typeof layer.page === "object" && layer.page]).filter(Boolean);
+  const orders = pages.flatMap(page => [page.order, page.sortOrder, page.direction,
     page.newestFirst == null ? null : page.newestFirst === true ? "desc" : "asc",
   ]).filter(value => value != null);
   let descending = /^desc(ending)?$/i.test(orders[0]);
-  let orderConflict = false;
+  let orderConflict = pages.some(page => page.newestFirst != null && typeof page.newestFirst !== "boolean");
   if (items.some(item => item?.position != null)) {
     let previous;
     for (const [index, item] of items.entries()) {
@@ -105,6 +105,11 @@ function readSnapshot(input) {
       }
       previous = position;
     }
+  } else if (items.length > 1 && items.every(item => item?.createdAt != null)) {
+    const times = items.map(({ createdAt }) => typeof createdAt === "number" ? createdAt : Date.parse(createdAt));
+    descending = times[0] > times.at(-1);
+    orderConflict = times.some((time, i) => !Number.isFinite(time) ||
+      (i > 0 && (descending ? time >= times[i - 1] : time <= times[i - 1])));
   }
   orderConflict ||= orders.some(order => !(descending ? /^desc(ending)?$/i : /^asc(ending)?$/i).test(order));
   if (descending) items = [...items].reverse();
@@ -123,7 +128,8 @@ function readSnapshot(input) {
       (layer.latestMessageId != null && layer.latestMessageId !== (finalItem?.messageId ?? finalItem?.id)) ||
       (layer.latestTurnId != null && layer.latestTurnId !== finalItem?.turnId)) ||
     pages.some(page => page.beforePosition != null || page.offset > 0 || page.page > 1 ||
-      page.hasPreviousPage || page.hasNextPage || page.previousCursor != null || page.totalCount > items.length ||
+      page.hasPreviousPage || page.hasNextPage || page.previousCursor != null || page.prevCursor != null ||
+      page.nextPageToken != null || page.total > items.length || page.totalCount > items.length ||
       ((page.hasMore || page.nextCursor != null) && (!latestRuns.length || !descending))) ||
     latestRuns.some(run => !run || run !== finalItem?.runId) ||
     items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||

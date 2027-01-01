@@ -26,7 +26,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { safeReleaseIds, memoryStatus, stripOrcaSessionPrefix, claimOrcaLaunch, readRotationHistory } from "../src/handoff-guard.mjs";
+import { normalizePath, normalizeWorktreeIdentity, safeReleaseIds, memoryStatus, stripOrcaSessionPrefix, claimOrcaLaunch, readRotationHistory } from "../src/handoff-guard.mjs";
 
 export const DEFAULT_ORCA_EXE =
   process.env.ORCA_EXE_DEFAULT ||
@@ -121,31 +121,13 @@ export function getProtectedIds() {
 
 export { stripOrcaSessionPrefix };
 
-export function normalizePath(p) {
-  const raw = String(p || "").trim();
-  if (!raw) return "";
-  let norm = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (process.platform === "win32" || /^[a-zA-Z]:\//.test(norm)) {
-    norm = norm.toLowerCase();
-  }
-  return norm;
-}
+export { normalizePath, normalizeWorktreeIdentity };
 
 export function extractWorktreePath(worktreeId) {
   const raw = String(worktreeId || "").trim();
   const idx = raw.indexOf("::");
   if (idx === -1) return "";
   return normalizePath(raw.slice(idx + 2));
-}
-
-export function normalizeWorktreeIdentity(worktreeId) {
-  const raw = String(worktreeId || "").trim().replace(/^id:/i, "");
-  if (!raw) return "";
-  const idx = raw.indexOf("::");
-  if (idx === -1) return raw.toLowerCase();
-  const repoPart = raw.slice(0, idx).trim().toLowerCase();
-  const pathPart = normalizePath(raw.slice(idx + 2));
-  return `${repoPart}::${pathPart}`;
 }
 
 export function normalizeDriver(driver) {
@@ -602,6 +584,10 @@ function runOrcaJson(orcaExe, args, { timeoutMs = 30000 } = {}) {
 }
 
 export function listOrcaAgents(orcaExe, mockAgentsFile = null) {
+  return agentPage(orcaExe, mockAgentsFile).agents;
+}
+
+function agentPage(orcaExe, mockAgentsFile) {
   let raw = "";
   if (mockAgentsFile) {
     raw = fs.readFileSync(mockAgentsFile, "utf8");
@@ -619,7 +605,9 @@ export function listOrcaAgents(orcaExe, mockAgentsFile = null) {
     parsed?.agents ??
     parsed?.result?.sessions ??
     [];
-  return Array.isArray(agents) ? agents : [];
+  const page = parsed?.result ?? parsed?.data ?? parsed;
+  return { agents: Array.isArray(agents) ? agents : [],
+    partial: Boolean(page?.truncated || page?.hasMore || page?.nextCursor || page?.total > agents.length) };
 }
 
 export function listOrcaWorktreePs(orcaExe, mockWorktreePsFile = null) {
@@ -929,6 +917,7 @@ function extractAgentOutcome(agent, psAgent = null) {
 export function verifySuccessorSession({
   orcaExe = null,
   successorId,
+  partial = false,
   retiredSessionId = null,
   expectedWorktreeId = null,
   handoffPath = null,
@@ -1002,7 +991,7 @@ export function verifySuccessorSession({
   const psIndex = buildPsAgentIndex(worktreePs);
   // A terminal handle may collide with a session ID. Resolve the full list before trying aliases.
   const sessions = agents.filter(a => stripOrcaSessionPrefix(a?.orcaSessionId || a?.id) === cleanSuccessorId);
-  const matches = sessions.length ? sessions : agents.filter(a => terminalHandles(a).includes(cleanSuccessorId));
+  const matches = sessions.length || partial ? sessions : agents.filter(a => terminalHandles(a).includes(cleanSuccessorId));
   if (matches.length > 1) return { ok: false, reason: "AMBIGUOUS_SUCCESSOR" };
   let [found] = matches;
 
@@ -1211,9 +1200,7 @@ export function cleanupSubagentsForSession({
 
     const cKind = String(child.kind || "chat").trim().toLowerCase();
     if (cKind === "terminal") {
-      const handle = sanitizeSingleLine(
-        child.terminalHandle || child.handle || (String(child.paneKey || "").startsWith("term_") ? child.paneKey : "")
-      );
+      const handle = terminalHandles(child)[0];
       if (!handle) {
         skipped.push({ kind: "terminal", orcaSessionId: cid, reason: "MISSING_TERMINAL_HANDLE" });
         continue;
@@ -1379,7 +1366,7 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
   const root = extractWorktreePath(worktreeId);
   const dir = normalizePath(path.resolve(cwd));
   if (summary.worktreeIdHash != null && (typeof worktreeId !== "string" ||
-      createHash("sha256").update(worktreeId).digest("hex") !== summary.worktreeIdHash)) {
+      createHash("sha256").update(normalizeWorktreeIdentity(worktreeId)).digest("hex") !== summary.worktreeIdHash)) {
     return refuse("SOURCE_WORKTREE_MISMATCH");
   }
   if (!worktreeId || (root && dir !== root && !dir.startsWith(root + "/")) || [flags.worktree, summary.worktreeId].some((wt) =>
@@ -1613,7 +1600,7 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
     };
   }
 
-  const agents = listOrcaAgents(flags.orcaExe, flags.mockAgentsFile);
+  const { agents, partial } = agentPage(flags.orcaExe, flags.mockAgentsFile);
   const worktreePs = listOrcaWorktreePs(flags.orcaExe, flags.mockWorktreePsFile);
   const psIndex = buildPsAgentIndex(worktreePs);
 
@@ -1684,6 +1671,7 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
   const successorCheck = verifySuccessorSession({
     orcaExe: flags.mockAgentsFile ? null : flags.orcaExe,
     successorId: supersededBy,
+    partial,
     retiredSessionId: sessionId,
     expectedWorktreeId,
     handoffPath: handoffPath || null,
@@ -1719,7 +1707,7 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
   const managed = workers.some(w =>
     (sessionId && stripOrcaSessionPrefix(w.orcaSessionId || w.sessionId || w.projection?.orcaSessionId) === sessionId) ||
     [w.agentTerminalHandle, w.resource?.terminalHandle].some(handle => handle &&
-      [matched?.paneKey, matched?.terminalHandle, matched?.handle, flags.terminal, summary.terminalHandle].includes(handle)));
+      [matched?.paneKey, ...terminalHandles(matched), flags.terminal, summary.terminalHandle].includes(handle)));
   if (managed) {
     return { exitCode: 0, payload: {ok: false, skipped: true, mode: "archive-old", reason: "ORCA_MANAGED_WORKER"} };
   }
@@ -1824,7 +1812,7 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
           retiredPaneKey: matched?.paneKey || null,
           runId: flags.runId || summary.runId || null,
           dryRun: flags.dryRun,
-          protectedIds,
+          protectedIds: new Set([...protectedIds, successorCheck.successor.orcaSessionId]),
           agents,
           worktreePs,
           workers,

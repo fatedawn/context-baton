@@ -31,6 +31,26 @@ export function memoryStatus(freeBytes, totalBytes, limit = Number(process.env.C
   return { freeBytes, totalBytes, usedPct: Math.round(used * 10) / 10, limit, paused: used >= limit || freeBytes < 3 * GiB };
 }
 
+export function normalizePath(p) {
+  const raw = String(p || "").trim();
+  if (!raw) return "";
+  let norm = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (process.platform === "win32" || /^[a-zA-Z]:\//.test(norm)) {
+    norm = norm.toLowerCase();
+  }
+  return norm;
+}
+
+export function normalizeWorktreeIdentity(worktreeId) {
+  const raw = String(worktreeId || "").trim().replace(/^id:/i, "");
+  if (!raw) return "";
+  const idx = raw.indexOf("::");
+  if (idx === -1) return raw.toLowerCase();
+  const repoPart = raw.slice(0, idx).trim().toLowerCase();
+  const pathPart = normalizePath(raw.slice(idx + 2));
+  return `${repoPart}::${pathPart}`;
+}
+
 export function stripOrcaSessionPrefix(rawId) {
   const s = String(rawId || "").trim();
   if (!s) return "";

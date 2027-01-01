@@ -72,7 +72,7 @@ const cmd2 = args.slice(0, 2).join(" ");
 if (args[0] === "agent-context") {
   out({ schemaVersion: 1, commands: state.commands || [{ path: ["chat", "rename"] }] });
 } else if (cmd2 === "agent list") {
-  out({ ok: true, result: { agents: state.agents || [] } });
+  out({ ok: true, result: { agents: state.agents || [], truncated: state.truncated } });
 } else if (cmd2 === "worktree ps") {
   out({ ok: true, result: { worktrees: state.worktreePs || [] } });
 } else if (cmd2 === "orchestration worker-list") {
@@ -88,7 +88,7 @@ if (args[0] === "agent-context") {
   out({ok: true, result: changed ? state.after : state.before});
 } else if (cmd2 === "agent show") {
   const idArg = (args.find((a) => a.startsWith("orca_session_id:")) || args[2] || "").replace(/^orca_session_id:/, "");
-  const places = (state.agents || []).filter((a) => a.orcaSessionId === idArg);
+  const places = (state.showAgents || state.agents || []).filter((a) => a.orcaSessionId === idArg);
   out({ ok: true, result: { orcaSessionId: idArg, kind: places[0]?.kind || "chat", places } });
 } else if (cmd2 === "agent launch") {
   if (state.launchError) {
@@ -469,6 +469,7 @@ test("mocked CLI: terminal close & settled subagent release/cleanup (never touch
         },
         {
           orcaSessionId: "succ-term-main",
+          sourceSessionId: "old-term-main",
           kind: "terminal",
           terminalHandle: "term_main_new",
           paneKey: "pane_main_new",
@@ -566,6 +567,7 @@ test("mocked CLI: terminal close & settled subagent release/cleanup (never touch
     // Verify subagent outcomes
     const releasedIds = res.payload.subagents.released.map((r) => r.dispatchId || r.orcaSessionId);
     assert.deepEqual(releasedIds, ["sub-term-settled"]);
+    assert.ok(!mock.readCalls().some(args => args.includes("term_main_new")));
     assert.ok(!mock.readCalls().some(args => args[1] === "worker-release"));
 
     assert.equal(res.payload.subagents.fallbackArchived.length, 1);
@@ -833,7 +835,8 @@ test("Orca rollover launches from the exact source with its model, effort and su
 
 test("watch binds a redacted home worktree without sending its path to the hook", (t) => {
   const { mock, run, file } = rolloverFixture(t);
-  const worktreeId = "repo::/home/private-user/project";
+  const home = path.resolve("/home/private-user/project").replaceAll("\\", "/");
+  const worktreeId = "repo::" + home;
   const result = runWatchTick({
     session: { sessionId: "original", worktreeId, tokens: 210000, output: IDLE_OUTPUT },
     cwd: path.dirname(file), apply: true, freeRamBytes: 8 * GiB,
@@ -842,7 +845,26 @@ test("watch binds a redacted home worktree without sending its path to the hook"
   assert.equal(result.action, "rollover_failed");
   assert.doesNotMatch(JSON.stringify(result.summary), /private-user/);
   assert.match(result.summary.worktreeIdHash, /^[a-f0-9]{64}$/);
+  const equivalent = run({ ...result.summary, model: "gpt-6-astra", effort: "ultra" }, { agents: [{ orcaSessionId: "original", kind: "chat", state: "done",
+    agent: "codex", worktreeId: "id:REPO::" + home + "/" }] }, {},
+    ["--dry-run", "--cwd", "/home/private-user/project"]);
+  assert.equal(equivalent.payload.ok, true, equivalent.payload.error);
   assert.deepEqual(mock.readCalls().map(args => args[1]), ["show"]);
+});
+
+test("archive protects managed aliases and checks a missing successor on a partial list", (t) => {
+  const { mock, source, file } = rolloverFixture(t);
+  const old = { ...source, kind: "terminal", agentTerminalHandle: "managed" };
+  const next = { ...source, orcaSessionId: "next" };
+  const archive = () => runHook(["archive-old", "original", JSON.stringify({
+    supersededBy: "next", handoffConfirmed: true, handoffPath: file,
+  }), "--orca-exe", mock.cliPath]);
+  mock.setState({ agents: [old, next], workers: [{ dispatchId: "w", agentTerminalHandle: "managed" }] });
+  assert.equal(archive().payload.reason, "ORCA_MANAGED_WORKER");
+  mock.setState({ truncated: true, agents: [old, { ...old, orcaSessionId: "alias", agentTerminalHandle: "next" }],
+    showAgents: [{ ...next, state: "failed" }] });
+  assert.equal(archive().payload.reason, "SUCCESSOR_UNHEALTHY");
+  assert.ok(!mock.readCalls().some(args => args[1] === "close"));
 });
 
 test("successor lookup prefers exact IDs and requires unique terminal handles", () => {
