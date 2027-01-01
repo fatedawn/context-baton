@@ -113,6 +113,9 @@ test("T3 releases the task only once to a successor with matching effort and mod
   setEffort("high");
   const model = db.prepare(`UPDATE ${prefix}provider_turns SET payload_json =
     json_set(payload_json, '$.model', ?) WHERE thread_id='new'`);
+  db.prepare(`UPDATE ${prefix}provider_turns SET payload_json =
+    json_remove(payload_json, '$.model') WHERE thread_id='new'`).run();
+  assert.throws(() => accept(key), /WRONG_MODEL/);
   model.run("other");
   assert.throws(() => accept(key), /WRONG_MODEL/);
   model.run("gpt-test");

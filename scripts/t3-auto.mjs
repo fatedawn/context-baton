@@ -216,7 +216,7 @@ export function acceptT3({ stateDir, key, threadId }) {
     if (!message || hash(JSON.parse(message.payload_json).text.trim()) !== receipt.prompt) throw Error("WRONG_PROMPT");
     const actual = db.prepare(`SELECT json_extract(payload_json,'$.model') model FROM ${prefix}provider_turns
       WHERE thread_id=? AND run_attempt_id=?`).all(threadId, next.run.activeAttemptId);
-    if (actual.length !== 1 || actual[0].model && actual[0].model !== old.binding.selection.model) throw Error("WRONG_MODEL");
+    if (actual.length !== 1 || actual[0].model !== old.binding.selection.model) throw Error("WRONG_MODEL");
     const compact = str => {
       const safe = redactSecrets(str);
       return safe.length <= 6000 ? safe : safe.slice(0, 3000) + "\n[truncated]\n" + safe.slice(-3000);
