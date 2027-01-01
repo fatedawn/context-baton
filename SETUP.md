@@ -32,7 +32,22 @@ v1.8.8 起，watch 与 Orca 钩子需一起升级，以便按同一规范化规�
 
 Orca 启动钩子需要真实的本地 Orca 会话 ID。若日志中的 sessionId 是提供商原生 ID，另传 orcaSessionId。把来源的 driver、kind、worktreeId、model 和 effort 一并传给 watch。使用原始模型选择器，保留路由前缀。只有已编码思考级别的受支持模型可以省略 effort。缺少设置、来源仍在运行或有冲突时停止，保留旧会话。内存状态源启用启动回调时也使用独占交接单。启动回执无法证明模型实际生效，宿主应再核对新会话设置。
 
-### T3 Code
+### T3 Code 无人值守接力（可选）
+
+在已有 Node.js 22.13+ 监听器初始化时创建一次 `createT3Tick`，从已有的 30 秒定时器调用它。传入 T3 数据根目录（包含 `userdata`）、用户私有回执目录和本机可信 T3 CLI 的绝对路径。两端需使用同一个 T3 环境。只有接力时才会启动 CLI 和新模型回合。
+
+```js
+import { createT3Tick } from "./scripts/t3-auto.mjs";
+const checkT3 = createT3Tick({ baseDir, stateDir, cli, log: console.log });
+// 在原有定时器回调内调用
+void checkT3();
+```
+
+- 只读 T3 本地 SQLite 投影，按最新完成回合的 `tokenUsage.inputTokens` 判断。默认 200,000，Gemini / AGY 400,000。启动前的历史不补跑，完成后留 30 秒静默期。可用内存低于 3 GiB 时暂停，超过 15 分钟的回合不再自动接管。
+- 当前 CLI 只支持保持项目根目录、`full-access` 与 `default` 模式。只接收用户从网页或移动端发起的主对话。挂起、工作树、模型不一致、用量未知等情况保留原线程。宿主数据库字段可能随版本变化，升级后先用隔离会话验证。
+- 先独占记录来源，再用 CLI 原样传递提供方、模型及全部选项。新窗口在校验双方身份与配置后，从本机读取经脱敏的最近一问一答（各最多 6,000 字符），需要时再按来源补读。回执只记录身份、配置和状态，不保存对话。旧线程保留。每个来源只尝试一次，出现 `T3_UNCONFIRMED` 时先人工核查，禁止盲目重发。移除定时器中的调用即可关闭。
+
+### T3 Code 手动检查
 
 适配器可直接接收 T3 CLI 的 JSON 或 MCP `t3_thread_read` 的 `structuredContent`。在已配置 T3 CLI 的环境中，可从本项目或解压目录运行以下命令。将 THREAD_ID 换成目标线程编号。只输出门禁结果，不保存聊天内容。
 
