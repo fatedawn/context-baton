@@ -264,6 +264,15 @@ test("proof of the latest end of a T3 page needs direction and run identity", ()
   const input = { id: "t", status: "idle", inputTokens: 240000, latestRunId: "r" };
   const user = { role: "user", text: "One more thing", runId: "r" };
   const check = (items, meta) => evaluateT3Rollover({ thread: { ...input, items, ...meta } });
+  for (const page of [
+    { beforePosition: 10 }, { offset: 2 }, { page: 2 }, { pageInfo: { hasPreviousPage: true } },
+    { pagination: { offset: 2 } }, { latestTurnId: "new" }, { latestMessageId: "new" },
+    { messages: [user] }, { turns: [user] },
+  ]) {
+    assert.equal(check([reply], { order: "desc", ...page }).reason, "NOT_IDLE", JSON.stringify(page));
+  }
+  assert.equal(check([reply, user], { newestFirst: true, hasMore: true }).safeToRollover, true);
+  assert.equal(check([user, reply], { newestFirst: true }).reason, "NOT_IDLE");
   assert.equal(check([user, reply], { order: "desc" }).reason, "NOT_IDLE");
   assert.ok(check([reply, user], { order: "desc", hasMore: true }).safeToRollover);
   assert.equal(check([user, reply], { hasMore: true }).reason, "NOT_IDLE");

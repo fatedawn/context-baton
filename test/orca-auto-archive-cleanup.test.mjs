@@ -655,6 +655,12 @@ test("fail-closed resource release: refuses to close protected, active, or uncon
     ];
     mock.setState({ agents });
 
+    for (const [supersededBy, flags] of [["term_retired", []], ["succ-healthy", ["--terminal", "unrelated"]]]) {
+      const result = runHook(["archive-old", "retired-main", JSON.stringify({ supersededBy, handoffPath: hoFile }),
+        "--orca-exe", mock.cliPath, ...flags]);
+      assert.equal(result.payload.ok, false);
+    }
+
     // 1. Protected session ID -> refused
     const rProt = runHook([
       "archive-old",
@@ -825,8 +831,37 @@ test("Orca rollover launches from the exact source with its model, effort and su
   }
 });
 
+test("watch binds a redacted home worktree without sending its path to the hook", (t) => {
+  const { mock, run, file } = rolloverFixture(t);
+  const worktreeId = "repo::/home/private-user/project";
+  const result = runWatchTick({
+    session: { sessionId: "original", worktreeId, tokens: 210000, output: IDLE_OUTPUT },
+    cwd: path.dirname(file), apply: true, freeRamBytes: 8 * GiB,
+    onRollover: (_, summary) => run({ ...summary, model: "gpt-6-astra", effort: "ultra" }).payload,
+  });
+  assert.equal(result.action, "rollover_failed");
+  assert.doesNotMatch(JSON.stringify(result.summary), /private-user/);
+  assert.match(result.summary.worktreeIdHash, /^[a-f0-9]{64}$/);
+  assert.deepEqual(mock.readCalls().map(args => args[1]), ["show"]);
+});
+
+test("Orca refuses a successor that reuses a terminal or resolves to its source", (t) => {
+  const { mock, run, source } = rolloverFixture(t);
+  const original = { ...source, kind: "terminal", terminalHandle: "terminal:old" };
+  const { payload } = run({}, { agents: [original], launchResponse: { ok: true, result: {
+    outcome: { kind: "terminal", handle: original.terminalHandle }, prompt: { outcome: "handed-to-terminal" },
+  } } });
+  assert.equal(payload.ok, false);
+  assert.deepEqual(mock.readCalls().map(args => args[1]), ["show", "launch"]);
+  for (const other of [original, { ...original, orcaSessionId: "alias" }]) {
+    const result = verifySuccessorSession({ retiredSessionId: "original", successorId: other === original
+      ? original.terminalHandle : "alias", agents: [...new Set([original, other])] });
+    assert.equal(result.reason, "SELF_SUPERSESSION_FORBIDDEN");
+  }
+});
+
 test("Orca preserves explicit levels in model IDs without adding a conflicting effort argument", (t) => {
-  for (const [agent, model] of [["antigravity", "example-xhigh"], ["opencode", "vendor/model#level"]]) {
+  for (const [agent, model] of [["antigravity", "example-xhigh"], ["antigravity", "example-XHIGH"], ["opencode", "vendor/model#level"]]) {
     const { mock, source, run } = rolloverFixture(t);
     const state = { agents: [{ ...source, agent }] };
     const { payload } = run({ model, effort: undefined }, state);
@@ -834,6 +869,7 @@ test("Orca preserves explicit levels in model IDs without adding a conflicting e
     const launch = mock.readCalls().find((args) => args[1] === "launch");
     assert.equal(launch[launch.indexOf("--model") + 1], model);
     assert.ok(!launch.includes("--effort"));
+    assert.ok(run({ model, effort: agent === "antigravity" ? "Xhigh" : "level" }, state, {}, ["--dry-run"]).payload.ok);
     assert.equal(run({ model, effort: "low" }, state).payload.error, "SOURCE_EFFORT_MISMATCH");
     assert.equal(mock.readCalls().some((args) => args[1] === "launch"), false);
   }
@@ -850,6 +886,10 @@ test("Orca rollover never guesses a source or launches with missing or conflicti
     [{}, { agents: [source, source] }],
     [{}, { agents: [{ ...source, state: "working" }] }],
     [{}, { agents: [{ ...source, mainAgentState: "waiting" }] }],
+    [{}, { agents: [{ ...source, mainAgent: { state: "running" } }] }],
+    [{}, { agents: [{ ...source, lastTurn: { state: "open" } }] }],
+    [{}, { agents: [{ ...source, outcome: "success", mainAgent: { outcome: "failure" } }] }],
+    [{}, { agents: [{ ...source, interrupted: true }] }],
     [{}, { agents: [{ ...source, model: "different" }] }],
     [{}, { agents: [{ ...source, effort: "low" }] }],
     [{ reasoningEffort: "xhigh" }],
@@ -858,6 +898,7 @@ test("Orca rollover never guesses a source or launches with missing or conflicti
     [{}, { agents: [{ ...source, hostId: "remote" }] }],
     [{}, { agents: [{ ...source, agent: "" }] }],
     [{}, {}, { ORCA_PROTECTED_SESSION_IDS: "original" }],
+    [{ model: "provider/model#--bad", effort: undefined }, { agents: [{ ...source, agent: "opencode" }] }],
     [{ model: null }], [{ model: "--unknown" }], [{ effort: "invalid\nvalue" }],
     [{ effort: undefined }], [{ driver: "claude" }], [{ kind: "terminal" }],
     [{ worktreeId: "different::/somewhere" }],

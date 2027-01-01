@@ -900,6 +900,16 @@ function buildPsAgentIndex(worktreePs) {
   return { bySessionId, byPaneKey };
 }
 
+function terminalHandles(agent) {
+  return [agent?.terminalHandle, agent?.agentTerminalHandle, agent?.handle, agent?.paneKey, agent?.terminal?.handle]
+    .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
+}
+
+function settledSource(agent) {
+  return isSettledAgentState(agent.state) && !agent.interrupted && !agent.mainAgent?.interrupted &&
+    [agent.mainAgentState, agent.mainAgent?.state, agent.lastTurn?.state].every(s => s == null || isSettledAgentState(s));
+}
+
 function extractAgentOutcome(agent, psAgent = null) {
   const raw =
     agent?.outcome ??
@@ -939,7 +949,9 @@ export function verifySuccessorSession({
     };
   }
 
-  if (cleanRetiredId && cleanSuccessorId === cleanRetiredId) {
+  const retired = agents.find(a => cleanRetiredId && stripOrcaSessionPrefix(a.orcaSessionId || a.id) === cleanRetiredId);
+  const retiredHandles = terminalHandles(retired);
+  if (cleanSuccessorId === cleanRetiredId || retiredHandles.includes(cleanSuccessorId)) {
     return {
       ok: false,
       reason: "SELF_SUPERSESSION_FORBIDDEN",
@@ -991,8 +1003,7 @@ export function verifySuccessorSession({
     agents.find((a) => {
       const sid = stripOrcaSessionPrefix(a?.orcaSessionId || a?.id || "");
       if (sid && sid === cleanSuccessorId) return true;
-      const th = String(a?.terminalHandle || a?.handle || a?.paneKey || "").trim();
-      return Boolean(th && th === cleanSuccessorId);
+      return terminalHandles(a).includes(cleanSuccessorId);
     }) || null;
 
   if (!found && orcaExe) {
@@ -1028,7 +1039,11 @@ export function verifySuccessorSession({
     };
   }
 
-  const psAgent = psIndex.bySessionId.get(cleanSuccessorId) || null;
+  const resolvedId = stripOrcaSessionPrefix(found.orcaSessionId || found.id);
+  if ((resolvedId && resolvedId === cleanRetiredId) || terminalHandles(found).some(h => retiredHandles.includes(h))) {
+    return { ok: false, reason: "SELF_SUPERSESSION_FORBIDDEN" };
+  }
+  const psAgent = psIndex.bySessionId.get(resolvedId || cleanSuccessorId) || null;
   const state = String(found.state ?? psAgent?.state ?? "").trim().toLowerCase();
   const outcome = extractAgentOutcome(found, psAgent);
   const interrupted = Boolean(found.interrupted || psAgent?.interrupted);
@@ -1356,13 +1371,17 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
   const [matchedAgent] = places;
   if (isRetiredSessionTitle(matchedAgent.title)) return refuse("SOURCE_RETIRED");
   if (stripOrcaSessionPrefix(matchedAgent?.orcaSessionId) !== sessionId) return refuse("SOURCE_SESSION_MISMATCH");
-  if ((matchedAgent.hostId && matchedAgent.hostId !== "local") || matchedAgent.outcome === "failure" ||
-      !isSettledAgentState(matchedAgent.state) ||
-      (matchedAgent.mainAgentState && !isSettledAgentState(matchedAgent.mainAgentState))) return refuse("SOURCE_NOT_SETTLED");
+  if ((matchedAgent.hostId && matchedAgent.hostId !== "local") || !settledSource(matchedAgent) ||
+      [matchedAgent.outcome, matchedAgent.turnOutcome, matchedAgent.mainAgent?.outcome, matchedAgent.lastTurn?.outcome]
+        .some(outcome => outcome != null && !/^(success|completed|done)$/i.test(outcome))) return refuse("SOURCE_NOT_SETTLED");
 
   const { worktreeId, kind, agent } = matchedAgent;
   const root = extractWorktreePath(worktreeId);
   const dir = normalizePath(path.resolve(cwd));
+  if (summary.worktreeIdHash != null && (typeof worktreeId !== "string" ||
+      createHash("sha256").update(worktreeId).digest("hex") !== summary.worktreeIdHash)) {
+    return refuse("SOURCE_WORKTREE_MISMATCH");
+  }
   if (!worktreeId || (root && dir !== root && !dir.startsWith(root + "/")) || [flags.worktree, summary.worktreeId].some((wt) =>
     wt && normalizeWorktreeIdentity(wt) !== normalizeWorktreeIdentity(worktreeId)
   )) return refuse("SOURCE_WORKTREE_MISMATCH");
@@ -1380,14 +1399,17 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
   if (matchedAgent.model != null && matchedAgent.model !== model) return refuse("SOURCE_MODEL_MISMATCH");
   // Some providers encode the effort in the model selector itself.
   const embeddedEffort =
-    (driver === "antigravity" && /[-:](none|minimal|low|medium|high|xhigh|max)$/.exec(model)?.[1]) ||
-    (["opencode", "opencode2"].includes(driver) && /#([^#]+)$/.exec(model)?.[1]);
-  if (effort != null && (typeof effort !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(effort))) {
+    (driver === "antigravity" && /[-:](none|minimal|low|medium|high|xhigh|max)$/i.exec(model)?.[1]) ||
+    (["opencode", "opencode2"].includes(driver) ? /#([^#]*)$/.exec(model)?.[1] : undefined);
+  if ([effort, embeddedEffort].some(value => value != null &&
+      (typeof value !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(value)))) {
     return refuse("INVALID_SOURCE_EFFORT");
   }
   if (!effort && !embeddedEffort) return refuse("MISSING_SOURCE_EFFORT");
   if ([summary.reasoningEffort, matchedAgent.effort, matchedAgent.reasoningEffort, embeddedEffort]
-    .some((value) => value && value !== (effort ?? embeddedEffort))) return refuse("SOURCE_EFFORT_MISMATCH");
+    .some(value => value && String(value).toLowerCase() !== (effort ?? embeddedEffort).toLowerCase())) {
+    return refuse("SOURCE_EFFORT_MISMATCH");
+  }
   const prompt = sanitizeSingleLine(`Continue from ${handoffPath}`);
 
   const args = [
@@ -1467,7 +1489,9 @@ function handleOnRollover({ target, summary, flags, protectedIds }) {
   const launch = extractLaunchOutcome(result);
   const supersededBy = launch.surfaceKind === "terminal" ? launch.terminalHandle : launch.orcaSessionId;
   if (supersededBy && launch.surfaceKind !== kind) return refuse("SUCCESSOR_SURFACE_MISMATCH");
-  if (supersededBy === sessionId || protectedIds.has(supersededBy)) return refuse("INVALID_SUCCESSOR_SESSION");
+  if (launch.orcaSessionId === sessionId || stripOrcaSessionPrefix(supersededBy) === sessionId ||
+      terminalHandles(matchedAgent).includes(supersededBy) || protectedIds.has(supersededBy) ||
+      protectedIds.has(launch.orcaSessionId)) return refuse("INVALID_SUCCESSOR_SESSION");
   if (launch.worktreeId && normalizeWorktreeIdentity(worktreeId) !== normalizeWorktreeIdentity(launch.worktreeId)) {
     return refuse("SUCCESSOR_WORKTREE_MISMATCH");
   }
@@ -1626,8 +1650,7 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
         },
       };
     }
-    const matchedState = String(matched.state || "").trim().toLowerCase();
-    if (ACTIVE_STATES.has(matchedState) || !isSettledAgentState(matchedState)) {
+    if (!settledSource(matched)) {
       return {
         exitCode: 0,
         payload: {
@@ -1718,6 +1741,9 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
         matched?.handle ||
         (rawPane && !rawPane.startsWith("structured-agent-session-") ? rawPane : "")
     );
+    if (handle && (!matched || matched.kind !== "terminal" || !terminalHandles(matched).includes(handle))) {
+      return { exitCode: 0, payload: { ok: false, skipped: true, reason: "SOURCE_TERMINAL_MISMATCH" } };
+    }
     if (!handle) {
       return {
         exitCode: flags.dryRun ? 0 : 1,

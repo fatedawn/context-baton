@@ -81,11 +81,15 @@ function readSnapshot(input) {
       throw new TypeError("Invalid T3 thread metadata.");
     }
   }
-  let items = [envelope.items, envelope.messages, raw.items, raw.messages, raw.turns]
-    .find((candidate) => Array.isArray(candidate) && candidate.length) ?? [];
   const layers = raw === envelope ? [raw] : [raw, envelope];
+  const lists = layers.flatMap(layer => [layer.items, layer.messages, layer.turns])
+    .filter(list => Array.isArray(list) && list.length);
+  let items = lists[0] ?? [];
   // A run may contain multiple replies. A run ID alone cannot prove which end is newest.
-  const orders = layers.flatMap(layer => [layer.order, layer.sortOrder]).filter(value => value != null);
+  const pages = layers.flatMap(layer => [layer, layer.pagination, layer.pageInfo]).filter(Boolean);
+  const orders = pages.flatMap(page => [page.order, page.sortOrder,
+    page.newestFirst == null ? null : page.newestFirst === true ? "desc" : "asc",
+  ]).filter(value => value != null);
   let descending = /^desc(ending)?$/i.test(orders[0]);
   let orderConflict = false;
   if (items.some(item => item?.position != null)) {
@@ -113,10 +117,14 @@ function readSnapshot(input) {
   const lastRole = itemRole(finalItem);
   // Older pages are safe only if the last item is proven to be from the latest run.
   const latestRuns = layers.map(layer => layer.latestRunId).filter(id => id != null);
-  const blocked = orderConflict || hostBlocksRollover(raw, status) || layers.some(layer =>
-    layer.readOnly || layer.movedTo || (layer !== raw && hostBlocksRollover(layer)) ||
-    layer.pageInfo?.hasNextPage || layer.totalCount > items.length ||
-    ((layer.hasMore || layer.nextCursor != null) && (!latestRuns.length || !descending))) ||
+  const blocked = orderConflict || lists.some(list => list !== lists[0]) ||
+    hostBlocksRollover(raw, status) || layers.some(layer =>
+      layer.readOnly || layer.movedTo || (layer !== raw && hostBlocksRollover(layer)) ||
+      (layer.latestMessageId != null && layer.latestMessageId !== (finalItem?.messageId ?? finalItem?.id)) ||
+      (layer.latestTurnId != null && layer.latestTurnId !== finalItem?.turnId)) ||
+    pages.some(page => page.beforePosition != null || page.offset > 0 || page.page > 1 ||
+      page.hasPreviousPage || page.hasNextPage || page.previousCursor != null || page.totalCount > items.length ||
+      ((page.hasMore || page.nextCursor != null) && (!latestRuns.length || !descending))) ||
     latestRuns.some(run => !run || run !== finalItem?.runId) ||
     items.some(itemIsActive) || (lastRole && !["assistant", "agent", "assistant_message"].includes(lastRole)) ||
     (lastType && !["assistant_message", "assistant", "agent", "message", "text"].includes(lastType)) ||

@@ -6,6 +6,7 @@
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
+| [v1.8.7](https://github.com/fatedawn/context-baton/releases/tag/v1.8.7) | 核对接收方与最新回复 | 防止原终端接替自己，校验用户目录下的工作树和模型档位，拦截过期的 T3 分页。 |
 | [v1.8.6](https://github.com/fatedawn/context-baton/releases/tag/v1.8.6) | 防止并发换窗 | 长操作保留互斥锁，异常退出后可恢复。Orca 启动钩子跨目录识别已处理的来源。 |
 | [v1.8.5](https://github.com/fatedawn/context-baton/releases/tag/v1.8.5) | 交接时机与有效性 | 拦截被截断或未结束的回复，隐藏过期的确认命令，支持跟踪目录变为普通文件。 |
 | [v1.8.4](https://github.com/fatedawn/context-baton/releases/tag/v1.8.4) | 工作树校验与重复启动保护 | 支持更大的改动列表，防止接力时误读目录链接。Orca 核对启动记录，T3 拦截未完成回复。 |
@@ -28,6 +29,12 @@
 | [v1.0.2](https://github.com/fatedawn/context-baton/releases/tag/v1.0.2) | 增加自动监听 | 达到阈值后检查空闲状态、重复交接和内存，再生成六段交接。默认只演练，归档前核对接替结果和进程身份。 |
 | [v0.2.0](https://github.com/fatedawn/context-baton/releases/tag/v0.2.0) | 提供命令行 | 加入 `demo`、`snapshot`、`check`、`redact` 和 `bench`。可在本地演示、检查会话和生成 Git 快照。 |
 | [v0.1.0](https://github.com/fatedawn/context-baton/releases/tag/v0.1.0) | 建立基础库 | 识别会话状态，执行内存、冷却和进程身份检查，采集 Git 状态并脱敏。提供首版 T3 快照适配器。 |
+
+## [1.8.7] - 2027-01-01
+
+- Orca 在启动和归档时核对会话 ID 与终端句柄。原终端被复用、指定的关闭目标不符或来源仍在运行时保留旧窗口。
+- 脱敏后的工作树通过原始 ID 的摘要校验。模型内嵌档位和独立思考级别不再因大小写差异冲突，非法档位会阻止启动。
+- T3 检查分页位置、消息方向和最新消息或回合 ID。多个非空消息列表无法判明来源时等待宿主提供明确快照。
 
 ## [1.8.6] - 2026-12-31
 

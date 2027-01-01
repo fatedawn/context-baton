@@ -404,13 +404,17 @@ export function runWatchTick({
   const effectiveCurrentPid = currentPid ?? src.currentPid ?? null;
   // Forward only explicit, unredacted launch settings. Never turn a secret into a model selector.
   const setting = (value) => typeof value === "string" && redactSecrets(value) === value ? value : undefined;
+  const worktreeId = src.worktreeId ?? src.orcaWorktreeId;
   const summaryBase = {
     title: redactSecrets(title),
     sessionId: setting(src.sessionId),
     orcaSessionId: setting(orcaId || undefined),
     driver: setting(src.driver ?? src.agent ?? driver),
     kind: setting(src.kind),
-    worktreeId: setting(src.worktreeId ?? src.orcaWorktreeId),
+    worktreeId: setting(worktreeId),
+    // A home path is redacted from the hook payload. Bind the exact host ID without exposing it.
+    worktreeIdHash: typeof worktreeId === "string" && !setting(worktreeId)
+      ? crypto.createHash("sha256").update(worktreeId).digest("hex") : undefined,
     model: setting(src.model ?? model),
     effort: setting(src.effort ?? src.reasoningEffort),
     reasoningEffort: setting(src.reasoningEffort),
