@@ -845,6 +845,18 @@ test("watch binds a redacted home worktree without sending its path to the hook"
   assert.deepEqual(mock.readCalls().map(args => args[1]), ["show"]);
 });
 
+test("successor lookup prefers exact IDs and requires unique terminal handles", () => {
+  const check = (...agents) => verifySuccessorSession({ successorId: "next", retiredSessionId: "old", agents });
+  const other = { orcaSessionId: "other", state: "done", kind: "chat", paneKey: "next" };
+  const failed = { orcaSessionId: "next", state: "failed", kind: "chat" };
+  const terminal = { ...other, kind: "terminal", terminalHandle: "next" };
+  assert.equal(check(other, failed).reason, "SUCCESSOR_UNHEALTHY");
+  assert.equal(check(terminal, failed).reason, "SUCCESSOR_UNHEALTHY");
+  assert.equal(check(other).reason, "SUCCESSOR_NOT_FOUND");
+  assert.equal(check(terminal, { ...terminal, orcaSessionId: "second" }).reason, "AMBIGUOUS_SUCCESSOR");
+  assert.equal(check(terminal).successor.orcaSessionId, "other");
+});
+
 test("Orca refuses a successor that reuses a terminal or resolves to its source", (t) => {
   const { mock, run, source } = rolloverFixture(t);
   const original = { ...source, kind: "terminal", terminalHandle: "terminal:old" };

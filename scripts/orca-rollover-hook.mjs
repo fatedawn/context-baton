@@ -901,7 +901,8 @@ function buildPsAgentIndex(worktreePs) {
 }
 
 function terminalHandles(agent) {
-  return [agent?.terminalHandle, agent?.agentTerminalHandle, agent?.handle, agent?.paneKey, agent?.terminal?.handle]
+  if (agent?.kind !== "terminal") return [];
+  return [agent.terminalHandle, agent.agentTerminalHandle, agent.handle, agent.terminal?.handle]
     .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
 }
 
@@ -999,27 +1000,26 @@ export function verifySuccessorSession({
   }
 
   const psIndex = buildPsAgentIndex(worktreePs);
-  let found =
-    agents.find((a) => {
-      const sid = stripOrcaSessionPrefix(a?.orcaSessionId || a?.id || "");
-      if (sid && sid === cleanSuccessorId) return true;
-      return terminalHandles(a).includes(cleanSuccessorId);
-    }) || null;
+  // A terminal handle may collide with a session ID. Resolve the full list before trying aliases.
+  const sessions = agents.filter(a => stripOrcaSessionPrefix(a?.orcaSessionId || a?.id) === cleanSuccessorId);
+  const matches = sessions.length ? sessions : agents.filter(a => terminalHandles(a).includes(cleanSuccessorId));
+  if (matches.length > 1) return { ok: false, reason: "AMBIGUOUS_SUCCESSOR" };
+  let [found] = matches;
 
   if (!found && orcaExe) {
     try {
       const showRes = runOrcaJson(
         orcaExe,
-        ["agent", "show", `orca_session_id:${cleanSuccessorId}`, "--json"],
+        ["agent", "show", "orca_session_id:" + cleanSuccessorId, "--environment", "local", "--json"],
         { timeoutMs: 10000 }
       );
       const places = showRes?.result?.places ?? showRes?.places ?? [];
-      if (Array.isArray(places) && places.length > 0) {
+      if (showRes?.ok === true && Array.isArray(places) && places.length === 1) {
+        const id = stripOrcaSessionPrefix(places[0]?.orcaSessionId || showRes?.result?.orcaSessionId);
+        if (id !== cleanSuccessorId) return { ok: false, reason: "SUCCESSOR_SESSION_MISMATCH" };
         found = {
           ...places[0],
-          orcaSessionId: stripOrcaSessionPrefix(
-            places[0]?.orcaSessionId || showRes?.result?.orcaSessionId || cleanSuccessorId
-          ),
+          orcaSessionId: id,
           kind: places[0]?.kind || showRes?.result?.kind || "chat",
         };
       }
@@ -1105,7 +1105,7 @@ export function verifySuccessorSession({
     ok: true,
     reason: "SUCCESSOR_CONFIRMED_HEALTHY",
     successor: {
-      orcaSessionId: cleanSuccessorId,
+      orcaSessionId: resolvedId || null,
       kind: found.kind || "chat",
       state,
       outcome,
@@ -1733,13 +1733,10 @@ function handleArchiveOld({ target, summary, flags, protectedIds }) {
   let cliGaps = [];
 
   if (kind === "terminal") {
-    const rawPane = String(matched?.paneKey || "").trim();
     const handle = sanitizeSingleLine(
       flags.terminal ||
         summary.terminalHandle ||
-        matched?.terminalHandle ||
-        matched?.handle ||
-        (rawPane && !rawPane.startsWith("structured-agent-session-") ? rawPane : "")
+        terminalHandles(matched)[0]
     );
     if (handle && (!matched || matched.kind !== "terminal" || !terminalHandles(matched).includes(handle))) {
       return { exitCode: 0, payload: { ok: false, skipped: true, reason: "SOURCE_TERMINAL_MISMATCH" } };
