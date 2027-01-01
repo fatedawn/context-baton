@@ -10,6 +10,7 @@
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
+| [v1.8.9](https://github.com/fatedawn/context-baton/releases/tag/v1.8.9) | ?? T3 ???? | ???????????????????????????????????????? |
 | [v1.8.8](https://github.com/fatedawn/context-baton/releases/tag/v1.8.8) | 保护已接管的会话 | 清理旧窗口时保留接收方和托管终端，校验等价工作树路径，拦截过期分页和活动回合。 |
 | [v1.8.7](https://github.com/fatedawn/context-baton/releases/tag/v1.8.7) | 核对接收方与最新回复 | 防止原终端接替自己，校验用户目录下的工作树和模型档位，拦截过期的 T3 分页。 |
 | [v1.8.6](https://github.com/fatedawn/context-baton/releases/tag/v1.8.6) | 防止并发换窗 | 长操作保留互斥锁，异常退出后可恢复。Orca 启动钩子跨目录识别已处理的来源。 |
