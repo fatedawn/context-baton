@@ -17,8 +17,7 @@ export function isProcessAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // Only ESRCH proves absence. Access failures must keep the owner protected.
-    return err?.code !== "ESRCH";
+    return err?.code !== "ESRCH" && err?.code !== "EINVAL" && err?.code !== "ERR_INVALID_ARG_TYPE";
   }
 }
 
@@ -170,8 +169,12 @@ export function acquireRotationLock(root, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, 
     fs.writeFileSync(path.join(stage, owner), "", { flag: "wx", mode: 0o600 });
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        // Windows can replace a legacy regular file with a directory.
-        if (fs.lstatSync(lock, { throwIfNoEntry: false }) && !clearAbandonedLock(lock, maxAgeMs)) break;
+        const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+        if (current?.isSymbolicLink()) {
+          fs.unlinkSync(lock);
+          continue;
+        }
+        if (current && !clearAbandonedLock(lock, maxAgeMs)) break;
         fs.renameSync(stage, lock);
         acquired = true;
         return () => {
@@ -182,6 +185,7 @@ export function acquireRotationLock(root, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, 
           fs.rmdirSync(stage);
         };
       } catch (err) {
+        if (err.code === "EISDIR") break;
         if (!["ENOENT", "EEXIST", "ENOTEMPTY", "EPERM", "ENOTDIR", "EACCES"].includes(err.code)) throw err;
       }
     }
@@ -189,7 +193,7 @@ export function acquireRotationLock(root, { maxAgeMs = DEFAULT_LOCK_MAX_AGE_MS, 
   } finally {
     if (!acquired) {
       fs.rmSync(path.join(stage, owner), { force: true });
-      fs.rmdirSync(stage);
+    fs.rmSync(stage, { recursive: true, force: true });
     }
   }
 }
@@ -451,7 +455,7 @@ export function checkActiveRelayBeforeSpawn({
   }
 
   const srcId = typeof sourceSessionId === "string" ? stripOrcaSessionPrefix(sourceSessionId) : "";
-  const activeStates = new Set(["working", "running", "queued", "pending", "spawning", "in_progress", "in-progress", "starting", "streaming"]);
+  const activeStates = new Set(["working", "running", "queued", "pending", "spawning", "launching", "opening", "unattached", "blocked", "waiting", "in_progress", "in-progress", "starting", "streaming"]);
   const matches = [];
   for (const s of Array.isArray(activeSessions) ? activeSessions : []) {
     if (!s || typeof s !== "object") continue;

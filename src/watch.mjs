@@ -379,7 +379,11 @@ export function runWatchTick({
 
   // 5. 0-token git snapshot + atomic secret-scrubbed 6-section handoff
   const gitSnapshot = collectGitSnapshot(effectiveCwd);
-  const handoffFor = (id) => path.join(handoffDir, `handoff-${String(id).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "session"}.md`);
+  const handoffFor = (id) => {
+    const raw=String(id), safe=raw.replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,64)||"session";
+    const suffix=raw.length>64?`-${crypto.createHash("sha256").update(raw).digest("hex").slice(0,16)}`:"";
+    return path.join(handoffDir,`handoff-${safe}${suffix}.md`);
+  };
   const handoffPath = handoffFor(sessionId);
   if (onRollover) {
     // Also honor older claims named with the provider ID or the full Orca handle.

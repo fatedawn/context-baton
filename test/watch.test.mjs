@@ -628,6 +628,18 @@ test("in-memory launch claims without a separate Orca ID survive a restart", (t)
   assert.equal(attempts, 1);
 });
 
+test("long distinct session IDs do not collide in handoff claim filenames", t => {
+  const dir=mkTmpDir("cb-long-session-");
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const base="session-"+"x".repeat(80);
+  const run=id=>runWatchTick({session:{sessionId:id,tokens:210000,output:IDLE_OUTPUT},cwd:dir,
+    handoffDir:path.join(dir,"handoffs"),apply:true,freeRamBytes:8*GiB,totalRamBytes:16*GiB,
+    onRollover:()=>({ok:true,supersededBy:"successor-"+id.slice(-1)})});
+  assert.equal(run(base+"a").action,"rolled_over");
+  assert.equal(run(base+"b").action,"rolled_over");
+  assert.equal(fs.readdirSync(path.join(dir,"handoffs")).filter(x=>x.startsWith("handoff-")).length,2);
+});
+
 test("watch checks host state conflicts before trusting an idle prompt", () => {
   for (const change of [{ state: "running" }, { mainAgentState: "working" }, { activity: "streaming" },
     { streaming: true }, { finish_reason: "length" }, { tool_calls: [{}] }]) {

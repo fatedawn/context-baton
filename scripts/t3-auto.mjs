@@ -214,8 +214,9 @@ export function acceptT3({ stateDir, key, threadId }) {
     const message = db.prepare(`SELECT payload_json FROM ${prefix}turn_items
       WHERE thread_id=? AND run_id=? AND type='user_message' ORDER BY ordinal DESC LIMIT 1`).get(threadId, target.runId);
     if (!message || hash(JSON.parse(message.payload_json).text.trim()) !== receipt.prompt) throw Error("WRONG_PROMPT");
+    if (!["running", "completed"].includes(next.row.status)) throw Error("SESSION_CHANGED");
     const actual = db.prepare(`SELECT json_extract(payload_json,'$.model') model FROM ${prefix}provider_turns
-      WHERE thread_id=? AND run_attempt_id=?`).all(threadId, next.run.activeAttemptId);
+      WHERE thread_id=? AND run_attempt_id=? AND status='completed'`).all(threadId, next.run.activeAttemptId);
     if (actual.length !== 1 || actual[0].model !== old.binding.selection.model) throw Error("WRONG_MODEL");
     const compact = str => {
       const safe = redactSecrets(str);

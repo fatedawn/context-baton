@@ -35,6 +35,14 @@ test("a crash releases the rotation on retry, but elapsed time never evicts a li
   });
   assert.equal(fs.existsSync(lock), false);
 });
+
+test("a dangling rotation-lock symlink does not permanently block a fresh owner", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rotation-link-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.symlinkSync(path.join(root, "missing-target"), path.join(root, "rotate-inflight.lock"), "file");
+  withRotationLock(root, () => assert.ok(fs.existsSync(path.join(root, "rotate-inflight.lock"))));
+  assert.equal(fs.existsSync(path.join(root, "rotate-inflight.lock")), false);
+});
 const now = 1700000000000;
 const row = (r = {}) => ({ ts: new Date(now - 60000).toISOString(), oldSessionId: "old", newSessionId: "new", ...r });
 
@@ -74,6 +82,14 @@ test("a truncated rotation history blocks instead of dropping a possible launch"
     freeBytes: 8 * GiB, now }), /cooldown/);
   fs.appendFileSync(file, '{"oldSessionId":');
   assert.throws(() => readRotationHistory(root), /Invalid rotation history/);
+});
+
+test("an out-of-range PID cannot hold a legacy rotation lock forever", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rotation-invalid-pid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "rotate-inflight.lock"), JSON.stringify({pid:Number.MAX_SAFE_INTEGER,since:"2000-01-01T00:00:00Z"}));
+  assert.doesNotThrow(() => withRotationLock(root, () => {}));
+  assert.equal(fs.existsSync(path.join(root, "rotate-inflight.lock")), false);
 });
 
 const base = {
@@ -233,5 +249,9 @@ test("active Orca relay identifiers and in-progress host states block duplicate 
     const guard = checkActiveRelayBeforeSpawn({ sourceSessionId: "source", activeSessions: [active] });
     assert.equal(guard.allowed, false);
     assert.deepEqual(guard.existingSessionIds, ["source"]);
+  }
+  for (const state of ["launching", "opening", "unattached", "blocked", "waiting"]) {
+    const guard = checkActiveRelayBeforeSpawn({ sourceSessionId: "source", activeSessions: [{ id: "child", parentSessionId: "source", state }] });
+    assert.equal(guard.allowed, false, state);
   }
 });

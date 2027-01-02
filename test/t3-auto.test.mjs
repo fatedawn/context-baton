@@ -94,6 +94,17 @@ test("T3 does not retry an uncertain launch after restart", { skip: !sqlite }, a
   assert.equal(calls, 1);
 });
 
+test("T3 retries a temporarily blocked source without requiring another database write", { skip: !sqlite }, async t => {
+  let calls = 0;
+  const { db, tick } = await fixture(t, () => { calls++; return { threadId: "new", projectId: "project", runId: "next" }; });
+  db.prepare(`INSERT INTO ${prefix}runtime_requests VALUES ('source', 'pending')`).run();
+  await tick();
+  assert.equal(calls, 0);
+  db.prepare(`DELETE FROM ${prefix}runtime_requests WHERE thread_id='source'`).run();
+  await tick();
+  assert.equal(calls, 1);
+});
+
 test("T3 releases the task only once to a successor with matching effort and model", { skip: !sqlite }, async t => {
   let key;
   const { db, session, tick, accept } = await fixture(t, request => {
@@ -102,6 +113,7 @@ test("T3 releases the task only once to a successor with matching effort and mod
     return { threadId: "new", projectId: "project", runId: "next" };
   });
   await tick();
+  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
   function setEffort(value) {
     for (const table of ["threads", "runs"]) {
       db.prepare(`UPDATE ${prefix}${table} SET payload_json =
@@ -121,4 +133,29 @@ test("T3 releases the task only once to a successor with matching effort and mod
   model.run("gpt-test");
   assert.deepEqual(accept(key), { ok: true, source: "source", runId: "run", request: "private task", lastAnswer: "Ready." });
   assert.throws(() => accept(key), { code: "EEXIST" });
+});
+
+test("T3 refuses ACK on provider turn failure and ambiguous completed turns", { skip: !sqlite }, async t => {
+  let key;
+  const { db, session, tick, accept } = await fixture(t, request => {
+    key = request.key;
+    session("new", "next", "running", request.message);
+    return { threadId: "new", projectId: "project", runId: "next" };
+  });
+  await tick();
+  db.prepare(`UPDATE ${prefix}runs SET status='running', completed_at=NULL WHERE thread_id='new'`).run();
+  db.prepare(`UPDATE ${prefix}provider_turns SET status='failed' WHERE thread_id='new'`).run();
+  assert.throws(() => accept(key), /WRONG_MODEL/);
+  db.prepare(`UPDATE ${prefix}runs SET status='completed', completed_at=?, payload_json=json_set(payload_json, '$.status', 'completed') WHERE thread_id='new'`).run(new Date().toISOString());
+  assert.throws(() => accept(key), /SESSION_CHANGED/);
+  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
+  assert.throws(() => accept(key), /SESSION_CHANGED/);
+  const completedAt=new Date().toISOString();
+  db.prepare(`UPDATE ${prefix}runs SET status='completed', completed_at=? WHERE thread_id='new'`).run(completedAt);
+  db.prepare(`UPDATE ${prefix}runs SET payload_json=json_set(payload_json, '$.status', 'completed') WHERE thread_id='new'`).run();
+  db.prepare(`UPDATE ${prefix}turn_items SET status='completed' WHERE thread_id='new' AND run_id='next'`).run();
+  assert.throws(() => accept(key), /SESSION_CHANGED/);
+  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
+  db.prepare(`INSERT INTO ${prefix}provider_turns VALUES ('new', 'next-attempt', 'completed', '{\"model\":\"gpt-test\"}')`).run();
+  assert.throws(() => accept(key), /SESSION_CHANGED/);
 });
