@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -51,7 +51,8 @@ async function fixture(t, launch) {
   session("source", "run", "completed", "private task");
   const opts = { baseDir, stateDir: join(baseDir, "state"), cli: process.execPath,
     since: now - 90_000, threshold: 100, launch, freeBytes: 8 * 1024 ** 3, log: () => {} };
-  return { db, session, tick: (overrides) => createT3Tick({ ...opts, ...overrides })(now),
+  return { db, session, now, stateDir: opts.stateDir, watcher: overrides => createT3Tick({ ...opts, ...overrides }),
+    tick: (overrides) => createT3Tick({ ...opts, ...overrides })(now),
     accept: key => acceptT3({ stateDir: opts.stateDir, threadId: "new", key }) };
 }
 
@@ -94,14 +95,16 @@ test("T3 does not retry an uncertain launch after restart", { skip: !sqlite }, a
   assert.equal(calls, 1);
 });
 
-test("T3 retries a temporarily blocked source without requiring another database write", { skip: !sqlite }, async t => {
+test("one T3 watcher retries a temporarily blocked source within the handoff window", { skip: !sqlite }, async t => {
   let calls = 0;
-  const { db, tick } = await fixture(t, () => { calls++; return { threadId: "new", projectId: "project", runId: "next" }; });
+  const { db, now, watcher } = await fixture(t, () => { calls++; return { threadId: "new", projectId: "project", runId: "next" }; });
+  const tick = watcher();
   db.prepare(`INSERT INTO ${prefix}runtime_requests VALUES ('source', 'pending')`).run();
-  await tick();
+  await tick(now);
   assert.equal(calls, 0);
   db.prepare(`DELETE FROM ${prefix}runtime_requests WHERE thread_id='source'`).run();
-  await tick();
+  await tick(now + 180_000);
+  await tick(now + 360_000);
   assert.equal(calls, 1);
 });
 
@@ -113,7 +116,6 @@ test("T3 releases the task only once to a successor with matching effort and mod
     return { threadId: "new", projectId: "project", runId: "next" };
   });
   await tick();
-  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
   function setEffort(value) {
     for (const table of ["threads", "runs"]) {
       db.prepare(`UPDATE ${prefix}${table} SET payload_json =
@@ -135,7 +137,7 @@ test("T3 releases the task only once to a successor with matching effort and mod
   assert.throws(() => accept(key), { code: "EEXIST" });
 });
 
-test("T3 refuses ACK on provider turn failure and ambiguous completed turns", { skip: !sqlite }, async t => {
+test("T3 rejects failed, finished and ambiguous execution records before ACK", { skip: !sqlite }, async t => {
   let key;
   const { db, session, tick, accept } = await fixture(t, request => {
     key = request.key;
@@ -143,19 +145,40 @@ test("T3 refuses ACK on provider turn failure and ambiguous completed turns", { 
     return { threadId: "new", projectId: "project", runId: "next" };
   });
   await tick();
-  db.prepare(`UPDATE ${prefix}runs SET status='running', completed_at=NULL WHERE thread_id='new'`).run();
-  db.prepare(`UPDATE ${prefix}provider_turns SET status='failed' WHERE thread_id='new'`).run();
+  const status = db.prepare(`UPDATE ${prefix}provider_turns SET status=? WHERE thread_id='new'`);
+  for (const state of ["failed", "completed"]) {
+    status.run(state);
+    assert.throws(() => accept(key), /WRONG_MODEL/);
+  }
+  status.run("running");
+  db.exec(`INSERT INTO ${prefix}provider_turns VALUES ('new', 'next-attempt', 'failed', '{}')`);
   assert.throws(() => accept(key), /WRONG_MODEL/);
-  db.prepare(`UPDATE ${prefix}runs SET status='completed', completed_at=?, payload_json=json_set(payload_json, '$.status', 'completed') WHERE thread_id='new'`).run(new Date().toISOString());
+  db.exec(`UPDATE ${prefix}runs SET status='completed', payload_json=json_set(payload_json, '$.status', 'completed')
+    WHERE thread_id='new'`);
   assert.throws(() => accept(key), /SESSION_CHANGED/);
-  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
-  assert.throws(() => accept(key), /SESSION_CHANGED/);
-  const completedAt=new Date().toISOString();
-  db.prepare(`UPDATE ${prefix}runs SET status='completed', completed_at=? WHERE thread_id='new'`).run(completedAt);
-  db.prepare(`UPDATE ${prefix}runs SET payload_json=json_set(payload_json, '$.status', 'completed') WHERE thread_id='new'`).run();
-  db.prepare(`UPDATE ${prefix}turn_items SET status='completed' WHERE thread_id='new' AND run_id='next'`).run();
-  assert.throws(() => accept(key), /SESSION_CHANGED/);
-  db.prepare(`UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`).run();
-  db.prepare(`INSERT INTO ${prefix}provider_turns VALUES ('new', 'next-attempt', 'completed', '{\"model\":\"gpt-test\"}')`).run();
-  assert.throws(() => accept(key), /SESSION_CHANGED/);
+});
+
+test("T3 confirms only a single completed execution after ACK", { skip: !sqlite }, async t => {
+  for (const outcome of ["ok", "ambiguous", "replaced", "truncated"]) {
+    let key;
+    const logs = [];
+    const { db, session, watcher, now, accept, stateDir } = await fixture(t, request => {
+      key = request.key;
+      session("new", "next", "running", request.message);
+      return { threadId: "new", projectId: "project", runId: "next" };
+    });
+    const tick = watcher({ log: line => logs.push(line) });
+    await tick(now);
+    assert.equal(accept(key).ok, true);
+    if (outcome === "truncated") writeFileSync(join(stateDir, key + ".ack"), "{");
+    db.exec(`UPDATE ${prefix}runs SET status='completed', payload_json=json_set(payload_json, '$.status', 'completed')
+      WHERE thread_id='new';
+      UPDATE ${prefix}provider_turns SET status='completed' WHERE thread_id='new'`);
+    if (outcome === "ambiguous") db.exec(`INSERT INTO ${prefix}provider_turns VALUES ('new', 'next-attempt', 'failed', '{}')`);
+    if (outcome === "replaced") db.exec(`
+      UPDATE ${prefix}runs SET payload_json=json_set(payload_json, '$.activeAttemptId', 'retry') WHERE thread_id='new';
+      UPDATE ${prefix}provider_turns SET run_attempt_id='retry' WHERE thread_id='new'`);
+    await tick(now + 60_000);
+    assert.match(logs.at(-1), outcome === "ok" ? /^T3_CONFIRMED / : /^T3_UNCONFIRMED /);
+  }
 });

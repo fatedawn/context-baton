@@ -1,16 +1,12 @@
 # Changelog
 
-## 未发布
-
-- T3 Code 可复用现有监听器自动接力。只读最新回合用量，核验模型和思考级别，启动结果不明时保留原窗口并阻止重复启动。
-
 ## 版本索引 · Release history
 
 版本号链接到 GitHub Release。标为开发提交的版本没有独立标签或安装包。下方日期沿用项目开发记录，实际发布时间见 GitHub。
 
 | 版本 | 主要变化 | 对使用者的影响 |
 |---|---|---|
-| [v1.8.9](https://github.com/fatedawn/context-baton/releases/tag/v1.8.9) | ?? T3 ???? | ???????????????????????????????????????? |
+| [v1.8.9](https://github.com/fatedawn/context-baton/releases/tag/v1.8.9) | T3 自动接力与 Orca 防重复启动 | 复用现有监听器，核对实际模型和思考级别，缺少证据时保留原线程。Orca 拦截更多启动中状态，长会话 ID 不再因截断而共用交接文件。 |
 | [v1.8.8](https://github.com/fatedawn/context-baton/releases/tag/v1.8.8) | 保护已接管的会话 | 清理旧窗口时保留接收方和托管终端，校验等价工作树路径，拦截过期分页和活动回合。 |
 | [v1.8.7](https://github.com/fatedawn/context-baton/releases/tag/v1.8.7) | 核对接收方与最新回复 | 防止原终端接替自己，校验用户目录下的工作树和模型档位，拦截过期的 T3 分页。 |
 | [v1.8.6](https://github.com/fatedawn/context-baton/releases/tag/v1.8.6) | 防止并发换窗 | 长操作保留互斥锁，异常退出后可恢复。Orca 启动钩子跨目录识别已处理的来源。 |

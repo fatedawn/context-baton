@@ -59,15 +59,20 @@ function snapshot(db, id) {
   return { thread, run, row, binding: { projectId, root: project.workspace_root, branch: thread.branch, selection } };
 }
 
+function providerTurn(db, id, attempt, status) {
+  if (!attempt) return;
+  const turns = db.prepare(`SELECT status,payload_json FROM ${prefix}provider_turns
+    WHERE thread_id=? AND run_attempt_id=? LIMIT 2`).all(id, attempt);
+  if (turns.length === 1 && turns[0].status === status) return JSON.parse(turns[0].payload_json);
+}
+
 function source(db, id, threshold, onlyThread) {
   const s = snapshot(db, id);
   if (!s || s.row.status !== "completed" || !s.run.activeAttemptId) return;
   const { thread, run, binding } = s;
   const { model, instanceId } = binding.selection;
-  const turns = db.prepare(`SELECT status,payload_json FROM ${prefix}provider_turns
-    WHERE thread_id=? AND run_attempt_id=? LIMIT 2`).all(id, run.activeAttemptId);
-  if (turns.length !== 1 || turns[0].status !== "completed") return;
-  const turn = JSON.parse(turns[0].payload_json);
+  const turn = providerTurn(db, id, run.activeAttemptId, "completed");
+  if (!turn) return;
   const tokens = turn.tokenUsage?.inputTokens;
   const maxTokens = resolveRolloverThreshold({ model, driver: instanceId, threshold });
   if (turn.model !== model || !Number.isSafeInteger(tokens) || tokens < maxTokens) return;
@@ -126,6 +131,15 @@ function write(file, data) {
   fs.writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600 });
 }
 
+function matchesAck(file, target, attempt) {
+  try {
+    const ack = JSON.parse(fs.readFileSync(file, "utf8"));
+    return ack?.threadId === target.threadId && ack.runId === target.runId && ack.attempt === attempt;
+  } catch {
+    return false;
+  }
+}
+
 export function createT3Tick({ baseDir, stateDir, cli, since = Date.now(), threshold, onlyThread,
   launch = start, log = () => {}, freeBytes }) {
   if (![baseDir, stateDir, cli].every(p => path.isAbsolute(p)) || !Number.isSafeInteger(since)) throw Error("BAD_CONFIG");
@@ -144,14 +158,15 @@ export function createT3Tick({ baseDir, stateDir, cli, since = Date.now(), thres
         const result = read(baseDir, db => db.prepare(`SELECT status, json_extract(payload_json,'$.activeAttemptId') attempt
           FROM ${prefix}runs WHERE thread_id=? AND run_id=?`).get(target.threadId, target.runId));
         if (now - target.at < ttl && result && ["queued", "starting", "preparing", "running", "waiting"].includes(result.status)) continue;
-        const done = result?.status === "completed" && fs.existsSync(path.join(stateDir, key + ".ack")) &&
-          read(baseDir, db => db.prepare(`SELECT json_extract(payload_json,'$.model') model FROM ${prefix}provider_turns
-            WHERE thread_id=? AND run_attempt_id=? AND status='completed'`).get(target.threadId, result.attempt))?.model === target.model;
+        const ack = path.join(stateDir, key + ".ack");
+        const done = result?.status === "completed" && matchesAck(ack, target, result.attempt) &&
+          read(baseDir, db => providerTurn(db, target.threadId, result.attempt, "completed"))?.model === target.model;
         log((done ? "T3_CONFIRMED" : "T3_UNCONFIRMED") + " key=" + key);
         pending.delete(key);
       }
       const end = now - 30_000;
-      const startAt = Math.max(cursor, now - ttl);
+      // A pending request can clear without changing the source run's completion time.
+      const startAt = Math.max(since, now - ttl);
       if (end < startAt) return;
       const rows = read(baseDir, db => db.prepare(`SELECT t.thread_id,r.completed_at
         FROM ${prefix}threads t JOIN ${prefix}runs r ON r.thread_id=t.thread_id
@@ -214,17 +229,15 @@ export function acceptT3({ stateDir, key, threadId }) {
     const message = db.prepare(`SELECT payload_json FROM ${prefix}turn_items
       WHERE thread_id=? AND run_id=? AND type='user_message' ORDER BY ordinal DESC LIMIT 1`).get(threadId, target.runId);
     if (!message || hash(JSON.parse(message.payload_json).text.trim()) !== receipt.prompt) throw Error("WRONG_PROMPT");
-    if (!["running", "completed"].includes(next.row.status)) throw Error("SESSION_CHANGED");
-    const actual = db.prepare(`SELECT json_extract(payload_json,'$.model') model FROM ${prefix}provider_turns
-      WHERE thread_id=? AND run_attempt_id=? AND status='completed'`).all(threadId, next.run.activeAttemptId);
-    if (actual.length !== 1 || actual[0].model !== old.binding.selection.model) throw Error("WRONG_MODEL");
+    const attempt = next.run.activeAttemptId;
+    if (providerTurn(db, threadId, attempt, "running")?.model !== old.binding.selection.model) throw Error("WRONG_MODEL");
     const compact = str => {
       const safe = redactSecrets(str);
       return safe.length <= 6000 ? safe : safe.slice(0, 3000) + "\n[truncated]\n" + safe.slice(-3000);
     };
     const result = { ok: true, source: receipt.id, runId: old.runId, request: compact(old.request.text),
       lastAnswer: compact(old.answer.text) };
-    write(file + ".ack", { threadId, runId: target.runId, at: Date.now() });
+    write(file + ".ack", { threadId, runId: target.runId, attempt, at: Date.now() });
     return result;
   });
 }
